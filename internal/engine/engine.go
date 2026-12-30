@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -83,6 +84,18 @@ type ScanRequest struct {
 	Exclude    []string
 	Logger     zerolog.Logger
 	Registry   *core.Registry
+	// OnProgress, when set, is called after each module finishes, serialized
+	// across workers.
+	OnProgress func(Progress)
+}
+
+// Progress is a live snapshot of an executing scan.
+type Progress struct {
+	ModulesDone  int           `json:"modules_done"`
+	ModulesTotal int           `json:"modules_total"`
+	Module       string        `json:"module"`
+	Errors       int           `json:"errors"`
+	Elapsed      time.Duration `json:"elapsed_ns"`
 }
 
 // ScanResult aggregates every module result of a scan.
@@ -159,6 +172,8 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 	}
 	pool := concurrency.New(conc, req.Options.Rate)
 	moduleErrs := make([]string, len(mods))
+	var progressMu sync.Mutex
+	modulesDone, errorCount := 0, 0
 
 	_ = pool.Map(ctx, len(mods), func(ctx context.Context, i int) error {
 		m := mods[i]
@@ -202,6 +217,21 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 			out.Findings = []models.Finding{}
 		}
 		res.ModuleResults[i] = out
+		if req.OnProgress != nil {
+			progressMu.Lock()
+			modulesDone++
+			if out.Err != "" {
+				errorCount++
+			}
+			req.OnProgress(Progress{
+				ModulesDone:  modulesDone,
+				ModulesTotal: len(mods),
+				Module:       m.Name(),
+				Errors:       errorCount,
+				Elapsed:      time.Since(res.StartedAt),
+			})
+			progressMu.Unlock()
+		}
 		return nil
 	})
 	// If the parent context was cancelled, surface it.

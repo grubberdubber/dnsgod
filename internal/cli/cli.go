@@ -136,7 +136,14 @@ type scanFlags struct {
 	noColor       bool
 	verbose       bool
 	quiet         bool
+	silent        bool
 	logLevel      string
+	displaySev    string
+	maxConsole    int
+	groupBy       string
+	showEvidence  bool
+	progress      string
+	noProgress    bool
 }
 
 func (f *scanFlags) bind(cmd *cobra.Command) {
@@ -168,7 +175,14 @@ func (f *scanFlags) bind(cmd *cobra.Command) {
 	fl.BoolVar(&f.noColor, "no-color", false, "disable ANSI colors in terminal output (NO_COLOR is also honoured)")
 	fl.BoolVarP(&f.verbose, "verbose", "v", false, "enable debug logging")
 	fl.BoolVarP(&f.quiet, "quiet", "q", false, "minimal terminal output: findings only")
+	fl.BoolVar(&f.silent, "silent", false, "same as --quiet: findings only, no header, progress or summary")
 	fl.StringVar(&f.logLevel, "log-level", "warn", "log level: debug, info, warn, error")
+	fl.StringVar(&f.displaySev, "display-severity", "", "only show findings at or above this severity in terminal (report and summary unchanged)")
+	fl.IntVar(&f.maxConsole, "max-console-findings", 0, "max finding lines/groups shown in terminal (0 = unlimited; report unchanged)")
+	fl.StringVar(&f.groupBy, "group-by", "", "group terminal findings: type or severity (default: flat one-line findings)")
+	fl.BoolVar(&f.showEvidence, "show-evidence", false, "show a short evidence line under each terminal finding")
+	fl.StringVar(&f.progress, "progress", "auto", "progress display on stderr: auto (TTY only), always, never")
+	fl.BoolVar(&f.noProgress, "no-progress", false, "disable the progress display")
 }
 
 func (f *scanFlags) selection() engine.Selection {
@@ -210,6 +224,22 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 		if _, ok := models.ParseSeverity(f.failOn); !ok {
 			return fmt.Errorf("invalid --fail-on %q (use info, low, medium, high, critical)", f.failOn)
 		}
+	}
+	if f.displaySev != "" {
+		if _, ok := models.ParseSeverity(f.displaySev); !ok {
+			return fmt.Errorf("invalid --display-severity %q (use info, low, medium, high, critical)", f.displaySev)
+		}
+	}
+	groupBy := strings.ToLower(strings.TrimSpace(f.groupBy))
+	if groupBy != "" && groupBy != "type" && groupBy != "severity" && groupBy != "none" {
+		return fmt.Errorf("invalid --group-by %q (use type or severity)", f.groupBy)
+	}
+	progressMode := strings.ToLower(strings.TrimSpace(f.progress))
+	if progressMode == "" {
+		progressMode = "auto"
+	}
+	if progressMode != "auto" && progressMode != "always" && progressMode != "never" {
+		return fmt.Errorf("invalid --progress %q (use auto, always or never)", f.progress)
 	}
 
 	scopeDomains := splitList(f.scope)
@@ -281,11 +311,12 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 		extras[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
 	}
 
+	effectiveQuiet := f.quiet || f.silent
 	level, lerr := zerolog.ParseLevel(f.logLevel)
 	if lerr != nil {
 		level = zerolog.WarnLevel
 	}
-	if f.quiet && !f.verbose {
+	if effectiveQuiet && !f.verbose {
 		level = zerolog.ErrorLevel
 	}
 	if f.verbose {
@@ -315,7 +346,17 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 		Extra:         extras,
 	}
 
-	res, err := engine.Run(ctx, engine.ScanRequest{
+	progressEnabled := false
+	if !f.noProgress && !effectiveQuiet {
+		switch progressMode {
+		case "always":
+			progressEnabled = true
+		case "auto":
+			progressEnabled = isTerminal(os.Stderr)
+		}
+	}
+	pr := &progressRenderer{out: os.Stderr, interactive: isTerminal(os.Stderr), interval: 500 * time.Millisecond}
+	req := engine.ScanRequest{
 		Target:   tgt,
 		Profile:  f.profile,
 		Guard:    guard,
@@ -324,13 +365,27 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 		Modules:  moduleNames,
 		Logger:   logger,
 		Registry: reg,
-	})
+	}
+	if progressEnabled {
+		req.OnProgress = pr.update
+	}
+	res, err := engine.Run(ctx, req)
+	if progressEnabled {
+		pr.finish()
+	}
 	if err != nil {
 		return err
 	}
 	rep := reporting.Build(res, "dnsgod", Version)
 	color := !f.noColor && isTerminal(os.Stdout) && os.Getenv("NO_COLOR") == "" && isTerminalFormat(f.format)
-	out, err := reporting.RenderWithOptions(rep, f.format, reporting.RenderOptions{Color: color, Quiet: f.quiet})
+	out, err := reporting.RenderWithOptions(rep, f.format, reporting.RenderOptions{
+		Color:              color,
+		Quiet:              effectiveQuiet,
+		DisplayMinSeverity: f.displaySev,
+		MaxFindings:        f.maxConsole,
+		GroupBy:            groupBy,
+		ShowEvidence:       f.showEvidence,
+	})
 	if err != nil {
 		return err
 	}
@@ -402,8 +457,15 @@ Short flags (nmap-style):
   -o, --output         output file (default stdout)
   -l, --list           list the modules that would run and exit
   -q, --quiet          findings only
+      --silent         same as --quiet (no header, progress or summary)
   -v, --verbose        debug logging
-      --min-severity   only keep findings at or above: info|low|medium|high|critical
+      --min-severity   only keep findings at or above: info|low|medium|high|critical (affects report)
+      --display-severity  only show findings at or above this severity in terminal
+      --max-console-findings N  limit finding lines/groups shown in terminal (report unchanged)
+      --group-by       group terminal findings: type | severity
+      --show-evidence  show a short evidence line under each finding
+      --progress       progress on stderr: auto (TTY) | always | never
+      --no-progress    disable progress
       --fail-on        exit code 2 when a finding reaches this severity
       --no-color       disable ANSI colors (NO_COLOR is also honoured)
 
@@ -1201,6 +1263,49 @@ Example:
 func emptyDash(s string) string {
 	if s == "" {
 		return "-"
+	}
+	return s
+}
+
+type progressRenderer struct {
+	out         *os.File
+	interactive bool
+	interval    time.Duration
+	last        time.Time
+	rendered    bool
+}
+
+func (p *progressRenderer) update(pr engine.Progress) {
+	if p.interactive {
+		if !p.last.IsZero() && time.Since(p.last) < p.interval && pr.ModulesDone < pr.ModulesTotal {
+			return
+		}
+		p.last = time.Now()
+		p.rendered = true
+		fmt.Fprintf(p.out, "\r[dnsgod] modules %d/%d · errors %d · %s · last: %s\x1b[K",
+			pr.ModulesDone, pr.ModulesTotal, pr.Errors, pr.Elapsed.Round(100*time.Millisecond), sanitizeProgress(pr.Module))
+		return
+	}
+	p.rendered = true
+	fmt.Fprintf(p.out, "progress: modules %d/%d · errors %d · elapsed %s · last %s\n",
+		pr.ModulesDone, pr.ModulesTotal, pr.Errors, pr.Elapsed.Round(100*time.Millisecond), sanitizeProgress(pr.Module))
+}
+
+func (p *progressRenderer) finish() {
+	if p.interactive && p.rendered {
+		fmt.Fprint(p.out, "\r\x1b[K")
+	}
+}
+
+func sanitizeProgress(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > 40 {
+		s = s[:40]
 	}
 	return s
 }

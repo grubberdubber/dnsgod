@@ -180,3 +180,33 @@ func names(mods []core.Module) []string {
 	}
 	return out
 }
+
+func TestRunCallsProgressHook(t *testing.T) {
+	guard, err := scope.New([]string{"example.com"}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updates []Progress
+	_, err = Run(context.Background(), ScanRequest{
+		Target:   models.Target{Domain: "example.com"},
+		Profile:  "active",
+		Guard:    guard,
+		Resolver: &testutil.MockQuerier{},
+		Options:  models.Options{Timeout: time.Second, Concurrency: 1},
+		Registry: testRegistry(t),
+		Logger:   zerolog.Nop(),
+		OnProgress: func(p Progress) {
+			updates = append(updates, p)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(updates) != 2 {
+		t.Fatalf("progress updates = %d, want 2", len(updates))
+	}
+	last := updates[len(updates)-1]
+	if last.ModulesDone != 2 || last.ModulesTotal != 2 || last.Module == "" {
+		t.Errorf("unexpected final progress: %+v", last)
+	}
+}

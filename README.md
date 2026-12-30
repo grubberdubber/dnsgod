@@ -123,14 +123,21 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 | `-o` | `--output` | Archivo de salida (default stdout; `-` = stdout) |
 | | `--min-severity` | Solo conserva findings con severidad >= `info`/`low`/`medium`/`high`/`critical` |
 | | `--fail-on` | Sale con código 2 si hay algún finding con severidad >= el valor indicado |
-| `-q` | `--quiet` | Salida terminal mínima: solo líneas de findings |
+| `-q` | `--quiet` / `--silent` | Salida terminal mínima: solo líneas de findings (sin cabecera, progreso ni resumen) |
+| | `--display-severity` | Filtra solo lo que se muestra en terminal (`info|low|medium|high|critical`); el informe y el resumen no cambian |
+| | `--max-console-findings` | Límite de líneas/grupos mostrados en terminal (`0` = sin límite); el informe conserva todo |
+| | `--group-by` | Agrupa la salida terminal por `type` (módulo+título, con activos afectados y ejemplos) o `severity` |
+| | `--show-evidence` | Muestra una línea corta de evidencia bajo cada finding en terminal |
+| | `--progress` | Progreso en stderr: `auto` (solo TTY), `always`, `never` |
+| | `--no-progress` | Desactiva el progreso |
 | | `--no-color` | Desactiva colores ANSI (también respeta `NO_COLOR`; el color solo se usa en TTY) |
 | `-v` | `--verbose` | Logging `debug` |
 | | `--log-level` | `debug`, `info`, `warn`, `error` |
 | | `--extra k=v` | Opciones de módulo (ver docs/modules/README.md) |
 
 Alias: `dnsgod s` = `scan`, `dnsgod mod` = `modules`, `dnsgod cats` = `categories`.
-La terminal colorea severidades (info dim, low cian, medium amarillo, high/critical rojo) y muestra duración y resumen por severidad.
+La terminal colorea severidades (info dim, low cian, medium amarillo, high/critical rojo) y muestra duración, módulos completados, errores, resumen por severidad, verificación (`verified`/`potential`/`observed`/`inconclusive`) y totales (`unique findings`, `occurrences`, `unique assets`).
+Cada finding se imprime en una línea: `[SEVERIDAD] [ESTADO] módulo activo — título`. Los filtros `--display-severity`, `--max-console-findings` y `--group-by` solo afectan la terminal; `--min-severity` filtra el informe y `--fail-on` controla el código de salida.
 Los códigos de salida son: `0` OK, `1` error, `2` umbral `--fail-on` alcanzado.
 
 ### API HTTP

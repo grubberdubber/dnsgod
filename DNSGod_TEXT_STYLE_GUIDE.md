@@ -103,6 +103,11 @@ warnings; they never become security findings and must not abort the rest of the
   `findings list|export`, `report inspect`, `diff`, `doctor`, `validate`, `serve`, `version`.
 - `diff <old.json> <new.json>` classifies findings as `[NEW]`, `[CHANGED]` or `[REMOVED]`.
 - The HTTP API listens on localhost; `--api-key` and `--tls-cert/--tls-key` protect remote use.
+- Terminal finding line: `[SEVERITY] [STATUS] module asset — title`.
+- `--display-severity`, `--max-console-findings`, `--group-by type|severity` and
+  `--show-evidence` change only the terminal. The report keeps all findings.
+- `--min-severity` filters the report. `--fail-on` sets the exit code.
+- `--progress auto|always|never` writes progress to stderr (TTY only on `auto`).
 - Exit codes: `0` success; `1` execution failure; `2` threshold/usage failure
   (`--fail-on` or invalid flags).
 

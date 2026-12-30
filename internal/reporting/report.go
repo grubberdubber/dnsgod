@@ -19,8 +19,11 @@ import (
 
 // Summary aggregates finding counts.
 type Summary struct {
-	Total      int            `json:"total"`
-	BySeverity map[string]int `json:"by_severity"`
+	Total        int            `json:"total"`
+	BySeverity   map[string]int `json:"by_severity"`
+	ByStatus     map[string]int `json:"by_status,omitempty"`
+	Occurrences  int            `json:"occurrences"`
+	UniqueAssets int            `json:"unique_assets"`
 }
 
 // Report is the portable output document.
@@ -46,19 +49,43 @@ func Build(res engine.ScanResult, tool, version string) Report {
 		findings = []models.Finding{}
 	}
 	bySev := map[string]int{}
+	byStatus := map[string]int{}
+	assets := map[string]struct{}{}
+	occurrences := 0
 	for _, f := range findings {
 		bySev[string(f.Severity)]++
+		if f.Status != "" {
+			byStatus[f.Status]++
+		}
+		occ := f.Occurrences
+		if occ < 1 {
+			occ = 1
+		}
+		occurrences += occ
+		asset := f.AffectedAsset
+		if asset == "" {
+			asset = f.Target
+		}
+		if asset != "" {
+			assets[asset] = struct{}{}
+		}
 	}
 	return Report{
-		Tool:          tool,
-		Version:       version,
-		GeneratedAt:   time.Now().UTC(),
-		Target:        res.Target,
-		Profile:       res.Profile,
-		Scope:         res.Scope,
-		StartedAt:     res.StartedAt,
-		FinishedAt:    res.FinishedAt,
-		Summary:       Summary{Total: len(findings), BySeverity: bySev},
+		Tool:        tool,
+		Version:     version,
+		GeneratedAt: time.Now().UTC(),
+		Target:      res.Target,
+		Profile:     res.Profile,
+		Scope:       res.Scope,
+		StartedAt:   res.StartedAt,
+		FinishedAt:  res.FinishedAt,
+		Summary: Summary{
+			Total:        len(findings),
+			BySeverity:   bySev,
+			ByStatus:     byStatus,
+			Occurrences:  occurrences,
+			UniqueAssets: len(assets),
+		},
 		Findings:      findings,
 		ModuleResults: res.ModuleResults,
 		Errors:        res.Errors,
@@ -71,6 +98,16 @@ type RenderOptions struct {
 	Color bool
 	// Quiet prints only finding lines (no header, summary or errors banner).
 	Quiet bool
+	// DisplayMinSeverity filters only what the terminal shows. The report and
+	// its summary are not changed.
+	DisplayMinSeverity string
+	// MaxFindings limits how many finding lines (or groups) the terminal
+	// shows. 0 means no limit. The report is never truncated.
+	MaxFindings int
+	// GroupBy groups terminal findings: "" or "none" (flat), "type" or "severity".
+	GroupBy string
+	// ShowEvidence prints a short evidence line under each finding.
+	ShowEvidence bool
 }
 
 // Render serializes the report in the requested format without terminal colours.
@@ -241,44 +278,138 @@ func paint(s, code string, enabled bool) string {
 	return code + s + ansiReset
 }
 
+func findingAsset(f models.Finding) string {
+	if f.AffectedAsset != "" {
+		return f.AffectedAsset
+	}
+	if f.Target != "" {
+		return f.Target
+	}
+	return "-"
+}
+
+func evidenceSummary(f models.Finding) string {
+	parts := make([]string, 0, 3)
+	for i, e := range f.Evidence {
+		if i >= 3 {
+			break
+		}
+		seg := e.Type
+		if e.Query != "" {
+			seg += " q=" + e.Query
+		}
+		if e.Response != "" {
+			seg += " r=" + e.Response
+		}
+		seg = sanitizeInline(seg)
+		if len(seg) > 140 {
+			seg = seg[:140] + "..."
+		}
+		parts = append(parts, seg)
+	}
+	return strings.Join(parts, " | ")
+}
+
+func renderFindingLine(b *strings.Builder, f models.Finding, color bool, indent string, showEvidence bool) {
+	sev := fmt.Sprintf("[%s]", strings.ToUpper(string(f.Severity)))
+	status := strings.ToUpper(f.Status)
+	if status == "" {
+		status = "UNCLASSIFIED"
+	}
+	fmt.Fprintf(b, "%s%s [%s] %s %s \u2014 %s\n",
+		indent,
+		paint(sev, severityColor(f.Severity), color),
+		status,
+		sanitizeInline(f.Module),
+		sanitizeInline(findingAsset(f)),
+		sanitizeInline(f.Title),
+	)
+	meta := make([]string, 0, 2)
+	if f.Confidence != "" {
+		meta = append(meta, "confidence: "+string(f.Confidence))
+	}
+	if f.Occurrences > 1 {
+		meta = append(meta, fmt.Sprintf("occurrences: %d", f.Occurrences))
+	}
+	if len(meta) > 0 {
+		fmt.Fprintf(b, "%s  %s\n", indent, paint(strings.Join(meta, " \u00b7 "), ansiDim, color))
+	}
+	if showEvidence {
+		if ev := evidenceSummary(f); ev != "" {
+			fmt.Fprintf(b, "%s  %s\n", indent, paint("evidence: "+ev, ansiDim, color))
+		}
+	}
+}
+
 func renderTerminal(r Report, opts RenderOptions) string {
 	color := opts.Color
 	var b strings.Builder
 	if !opts.Quiet {
-		header := fmt.Sprintf("DNSGod %s — target: %s — profile: %s", r.Version, r.Target.Domain, r.Profile)
+		header := fmt.Sprintf("DNSGod %s \u2014 target: %s \u2014 profile: %s", r.Version, r.Target.Domain, r.Profile)
 		fmt.Fprintf(&b, "%s\n", paint(header, ansiBold, color))
 		line := "Scope: " + r.Scope
 		if !r.FinishedAt.IsZero() && !r.StartedAt.IsZero() {
 			if d := r.FinishedAt.Sub(r.StartedAt); d > 0 {
-				line += " · Duration: " + d.Round(time.Millisecond).String()
+				line += " \u00b7 Duration: " + d.Round(time.Millisecond).String()
 			}
 		}
 		fmt.Fprintf(&b, "%s\n", line)
-		fmt.Fprintf(&b, "Findings: %d\n\n", r.Summary.Total)
+		stats := fmt.Sprintf("Findings: %d", r.Summary.Total)
+		if len(r.ModuleResults) > 0 {
+			failed := 0
+			for _, m := range r.ModuleResults {
+				if m.Err != "" {
+					failed++
+				}
+			}
+			stats += fmt.Sprintf(" \u00b7 Modules: %d/%d", len(r.ModuleResults)-failed, len(r.ModuleResults))
+		}
+		if len(r.Errors) > 0 {
+			stats += fmt.Sprintf(" \u00b7 Errors: %d", len(r.Errors))
+		}
+		fmt.Fprintf(&b, "%s\n\n", stats)
 	}
-	if len(r.Findings) == 0 && !opts.Quiet {
-		b.WriteString("  No findings.\n")
+
+	// Display filter applies to the terminal only; summary counts stay full.
+	minRank := 0
+	if opts.DisplayMinSeverity != "" {
+		if sev, ok := models.ParseSeverity(opts.DisplayMinSeverity); ok {
+			minRank = models.SeverityRank(sev)
+		}
 	}
+	shown := make([]models.Finding, 0, len(r.Findings))
 	for _, f := range r.Findings {
-		badge := fmt.Sprintf("[%-8s]", strings.ToUpper(string(f.Severity)))
-		fmt.Fprintf(&b, "  %s %-34s %s\n", paint(badge, severityColor(f.Severity), color), sanitizeInline(f.Module), sanitizeInline(f.Title))
-		meta := make([]string, 0, 3)
-		if f.AffectedAsset != "" && f.AffectedAsset != f.Target {
-			meta = append(meta, "asset: "+f.AffectedAsset)
+		if minRank > 0 && models.SeverityRank(f.Severity) < minRank {
+			continue
 		}
-		if f.Status != "" {
-			meta = append(meta, "status: "+f.Status)
+		shown = append(shown, f)
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(opts.GroupBy))
+	switch mode {
+	case "type":
+		renderGroupedByType(&b, shown, opts, color)
+	case "severity":
+		renderGroupedBySeverity(&b, shown, opts, color)
+	default:
+		if len(shown) == 0 && !opts.Quiet && len(r.Findings) > 0 {
+			b.WriteString("  No findings match the display filter.\n")
+		} else if len(r.Findings) == 0 && !opts.Quiet {
+			b.WriteString("  No findings.\n")
 		}
-		if f.Confidence != "" {
-			meta = append(meta, "confidence: "+string(f.Confidence))
-		}
-		if f.Occurrences > 1 {
-			meta = append(meta, fmt.Sprintf("occurrences: %d", f.Occurrences))
-		}
-		if len(meta) > 0 {
-			fmt.Fprintf(&b, "             %s\n", paint(strings.Join(meta, " \u00b7 "), ansiDim, color))
+		limit := opts.MaxFindings
+		if limit > 0 && len(shown) > limit {
+			for _, f := range shown[:limit] {
+				renderFindingLine(&b, f, color, "  ", opts.ShowEvidence)
+			}
+			fmt.Fprintf(&b, "  %s\n", paint(fmt.Sprintf("... %d more findings not shown on console (report keeps all %d)", len(shown)-limit, len(r.Findings)), ansiDim, color))
+		} else {
+			for _, f := range shown {
+				renderFindingLine(&b, f, color, "  ", opts.ShowEvidence)
+			}
 		}
 	}
+
 	if len(r.Errors) > 0 {
 		b.WriteString("\nModule errors:\n")
 		for _, e := range r.Errors {
@@ -295,11 +426,160 @@ func renderTerminal(r Report, opts RenderOptions) string {
 		}
 		summary := "none"
 		if len(parts) > 0 {
-			summary = strings.Join(parts, " · ")
+			summary = strings.Join(parts, " \u00b7 ")
 		}
 		fmt.Fprintf(&b, "\nSummary: %s\n", summary)
+		if len(r.Summary.ByStatus) > 0 {
+			vparts := make([]string, 0, 4)
+			for _, st := range []string{"verified", "potential", "observed", "inconclusive"} {
+				if n := r.Summary.ByStatus[st]; n > 0 {
+					vparts = append(vparts, fmt.Sprintf("%s %d", st, n))
+				}
+			}
+			if len(vparts) > 0 {
+				fmt.Fprintf(&b, "Verification: %s\n", strings.Join(vparts, " \u00b7 "))
+			}
+		}
+		if r.Summary.Occurrences > 0 || r.Summary.UniqueAssets > 0 {
+			assetWord := "assets"
+			if r.Summary.UniqueAssets == 1 {
+				assetWord = "asset"
+			}
+			fmt.Fprintf(&b, "Totals: %d unique findings \u00b7 %d occurrences \u00b7 %d unique %s\n",
+				r.Summary.Total, r.Summary.Occurrences, r.Summary.UniqueAssets, assetWord)
+		}
 	}
 	return b.String()
+}
+
+func renderGroupedBySeverity(b *strings.Builder, findings []models.Finding, opts RenderOptions, color bool) {
+	order := []models.Severity{models.SeverityCritical, models.SeverityHigh, models.SeverityMedium, models.SeverityLow, models.SeverityInfo}
+	groups := map[models.Severity][]models.Finding{}
+	for _, f := range findings {
+		groups[f.Severity] = append(groups[f.Severity], f)
+	}
+	remaining := opts.MaxFindings
+	hidden := 0
+	for _, sev := range order {
+		list := groups[sev]
+		if len(list) == 0 {
+			continue
+		}
+		if remaining == 0 && opts.MaxFindings > 0 {
+			hidden += len(list)
+			continue
+		}
+		limit := len(list)
+		if opts.MaxFindings > 0 && remaining < limit {
+			limit = remaining
+		}
+		fmt.Fprintf(b, "  %s (%d)\n", paint(fmt.Sprintf("[%s]", strings.ToUpper(string(sev))), severityColor(sev), color), len(list))
+		for _, f := range list[:limit] {
+			renderFindingLine(b, f, color, "    ", opts.ShowEvidence)
+		}
+		if limit < len(list) {
+			hidden += len(list) - limit
+		}
+		if opts.MaxFindings > 0 {
+			remaining -= limit
+		}
+	}
+	if hidden > 0 {
+		fmt.Fprintf(b, "  %s\n", paint(fmt.Sprintf("... %d more findings not shown on console", hidden), ansiDim, color))
+	}
+}
+
+type terminalGroup struct {
+	key         string
+	module      string
+	title       string
+	severity    models.Severity
+	status      string
+	assets      []string
+	seenAsset   map[string]bool
+	occurrences int
+	evidence    string
+}
+
+func renderGroupedByType(b *strings.Builder, findings []models.Finding, opts RenderOptions, color bool) {
+	groups := map[string]*terminalGroup{}
+	keys := make([]string, 0)
+	for _, f := range findings {
+		key := strings.ToLower(f.Module + "|" + f.Title)
+		g, ok := groups[key]
+		if !ok {
+			g = &terminalGroup{
+				key: key, module: f.Module, title: f.Title, severity: f.Severity,
+				status: f.Status, seenAsset: map[string]bool{},
+			}
+			if opts.ShowEvidence {
+				g.evidence = evidenceSummary(f)
+			}
+			groups[key] = g
+			keys = append(keys, key)
+		}
+		if models.SeverityRank(f.Severity) > models.SeverityRank(g.severity) {
+			g.severity = f.Severity
+		}
+		if g.status == "" && f.Status != "" {
+			g.status = f.Status
+		}
+		occ := f.Occurrences
+		if occ < 1 {
+			occ = 1
+		}
+		g.occurrences += occ
+		asset := findingAsset(f)
+		if !g.seenAsset[asset] {
+			g.seenAsset[asset] = true
+			g.assets = append(g.assets, asset)
+		}
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		a, c := groups[keys[i]], groups[keys[j]]
+		ra, rc := models.SeverityRank(a.severity), models.SeverityRank(c.severity)
+		if ra != rc {
+			return ra > rc
+		}
+		if a.module != c.module {
+			return a.module < c.module
+		}
+		return a.title < c.title
+	})
+	limit := opts.MaxFindings
+	if limit <= 0 || limit > len(keys) {
+		limit = len(keys)
+	}
+	for _, k := range keys[:limit] {
+		g := groups[k]
+		status := strings.ToUpper(g.status)
+		if status == "" {
+			status = "UNCLASSIFIED"
+		}
+		fmt.Fprintf(b, "  %s [%s] %s \u2014 %s\n",
+			paint(fmt.Sprintf("[%s]", strings.ToUpper(string(g.severity))), severityColor(g.severity), color),
+			status, sanitizeInline(g.module), sanitizeInline(g.title))
+		fmt.Fprintf(b, "    %s\n", paint(fmt.Sprintf("Affected assets: %d \u00b7 occurrences: %d", len(g.assets), g.occurrences), ansiDim, color))
+		if len(g.assets) > 0 {
+			ex := g.assets
+			extra := 0
+			if len(ex) > 3 {
+				extra = len(ex) - 3
+				ex = ex[:3]
+			}
+			line := "Examples: " + strings.Join(ex, ", ")
+			if extra > 0 {
+				line += fmt.Sprintf(" (+%d additional)", extra)
+			}
+			fmt.Fprintf(b, "    %s\n", paint(line, ansiDim, color))
+		}
+		if opts.ShowEvidence && g.evidence != "" {
+			fmt.Fprintf(b, "    %s\n", paint("evidence: "+g.evidence, ansiDim, color))
+		}
+	}
+	if limit < len(keys) {
+		fmt.Fprintf(b, "  %s\n", paint(fmt.Sprintf("... %d more groups not shown on console", len(keys)-limit), ansiDim, color))
+	}
 }
 
 var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
