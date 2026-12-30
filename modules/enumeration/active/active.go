@@ -146,10 +146,18 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		}
 	}
 	if len(spf) == 0 {
-		add(models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-			"SPF record missing", "No v=spf1 TXT record was found. The domain does not restrict sending sources, so spoofed mail is easier.").
+		sev := models.SeverityMedium
+		cls := models.ClassificationSecurity
+		desc := "No v=spf1 TXT record was found. The domain does not restrict sending sources, so spoofed mail is easier."
+		if len(utilities.AnswersByType(records["MX"], dns.TypeMX)) == 0 {
+			sev = models.SeverityInfo
+			cls = models.ClassificationObservation
+			desc = "No v=spf1 TXT record was found, but the domain publishes no MX records (non-mail domain). Add SPF if mail sending is enabled."
+		}
+		add(models.NewFinding(m.Name(), m.Category(), sev, domain,
+			"SPF record missing", desc).
 			WithEvidence(utilities.Evidence(domain, "TXT", utilities.RRsString(records["TXT"]))).
-			WithReference("CWE-290"))
+			WithReference("CWE-290").WithClassification(cls).WithAssetType("domain").WithRecordType("TXT"))
 	} else {
 		if len(spf) > 1 {
 			add(models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
@@ -209,6 +217,21 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			WithEvidence(utilities.Evidence(dmarcName, "TXT", dmarcVal)))
 	}
 
+	// SPF+DMARC correlation: enforcing DMARC lowers missing SPF to a
+	// recommendation even when the domain has MX records.
+	if utilities.DMARCEnforcingPolicy(dmarcVal) {
+		for i := range findings {
+			if findings[i].Title != "SPF record missing" {
+				continue
+			}
+			if findings[i].Severity == models.SeverityMedium || findings[i].Severity == models.SeverityLow {
+				findings[i].Severity = models.SeverityLow
+				findings[i].Classification = models.ClassificationRecommendation
+				findings[i].Description = "No v=spf1 TXT record was found, but DMARC enforces a reject/quarantine policy for the domain and subdomains. DMARC limits spoofing impact; publish SPF for alignment and reliable delivery."
+			}
+		}
+	}
+
 	// CAA.
 	if len(utilities.AnswersByType(records["CAA"], dns.TypeCAA)) == 0 {
 		add(models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
@@ -240,7 +263,9 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			add(models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 				"DKIM selector found: "+sel,
 				"DKIM public key published at "+name).
-				WithEvidence(utilities.Evidence(name, "TXT", val)))
+				WithEvidence(utilities.Evidence(name, "TXT", val)).
+				WithAsset(name).WithAssetType("subdomain").WithRecordType("TXT").
+				WithClassification(models.ClassificationInventory))
 			break
 		}
 	}

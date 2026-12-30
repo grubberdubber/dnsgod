@@ -107,14 +107,16 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	statuses := make([]string, 0, len(doc.Status))
 	statusSet := map[string]bool{}
 	for _, s := range doc.Status {
-		key := strings.ToLower(strings.TrimSpace(s))
+		raw := strings.TrimSpace(s)
+		key := normalizeRDAPStatus(raw)
 		if key == "" {
 			continue
 		}
-		statuses = append(statuses, key)
+		statuses = append(statuses, raw)
 		statusSet[key] = true
 	}
 	data["statuses"] = statuses
+	data["rdap_http_status"] = resp.StatusCode
 
 	// Registrar name from vCard fn.
 	registrarName := ""
@@ -178,21 +180,26 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		}
 	}
 
-	// Pending lifecycle states.
-	for _, st := range []string{"pending transfer", "pending delete", "redemption period", "pendingtransfer", "pendingdelete", "redemptionperiod"} {
-		if statusSet[st] {
+	// Pending lifecycle states (RDAP statuses arrive in several spellings,
+	// e.g. "pending transfer", "pendingTransfer" or "pending-transfer").
+	for _, st := range []string{"pending transfer", "pending delete", "redemption period"} {
+		if statusSet[normalizeRDAPStatus(st)] {
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityCritical, domain,
 				"Domain is in a pending or redemption status: "+st,
 				fmt.Sprintf("RDAP status includes %q for %s. The delegation can change or disappear without warning.", st, domain)).
-				WithEvidence(utilities.Evidence(rdapURL, "RDAP status", st)).
+				WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
 				WithReference("CWE-300").WithTag("registrar", "hijack", "status"))
 			break
 		}
 	}
 
-	// Transfer and delete locks.
+	// Transfer and delete locks. Only evaluate when RDAP actually returned
+	// statuses; an empty list is missing data, not proof that locks are absent.
 	transferLocked := statusSet["clienttransferprohibited"] || statusSet["transferprohibited"] || statusSet["servertransferprohibited"]
-	if !transferLocked {
+	deleteLocked := statusSet["clientdeleteprohibited"] || statusSet["deleteprohibited"] || statusSet["serverdeleteprohibited"]
+	if len(statusSet) == 0 {
+		data["status_check"] = "no statuses returned by RDAP"
+	} else if !transferLocked {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"Domain transfer lock is not set (clientTransferProhibited missing)",
 			fmt.Sprintf("RDAP status for %s does not include clientTransferProhibited. With registrar credentials an attacker can transfer the domain to another registrar.", domain)).
@@ -202,8 +209,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	} else {
 		data["transfer_locked"] = true
 	}
-	deleteLocked := statusSet["clientdeleteprohibited"] || statusSet["deleteprohibited"] || statusSet["serverdeleteprohibited"]
-	if !deleteLocked {
+	if len(statusSet) > 0 && !deleteLocked {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"Domain delete lock is not set (clientDeleteProhibited missing)",
 			fmt.Sprintf("RDAP status for %s does not include clientDeleteProhibited. Enabling it prevents accidental deletion of the registration.", domain)).
@@ -227,6 +233,21 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 
 	data["findings_count"] = len(findings)
 	return utilities.Result(m.Name(), target, started, findings, data), nil
+}
+
+// normalizeRDAPStatus canonicalizes RDAP status labels: lowercase and without
+// whitespace, hyphens or underscores. RDAP registries publish both
+// "clientTransferProhibited" and "client transfer prohibited".
+func normalizeRDAPStatus(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '-' || r == '_' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func parseRDAPTime(s string) (time.Time, error) {

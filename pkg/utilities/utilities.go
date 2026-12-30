@@ -130,3 +130,29 @@ func AnswersByType(rrs []dns.RR, qtype uint16) []dns.RR {
 	}
 	return out
 }
+
+// DMARCEnforcingPolicy reports whether a DMARC record applies an enforcing
+// policy (quarantine or reject) to the domain and its subdomains. A missing sp
+// tag inherits p, as defined by RFC 7489.
+func DMARCEnforcingPolicy(record string) bool {
+	record = strings.TrimSpace(record)
+	if record == "" {
+		return false
+	}
+	tags := map[string]string{}
+	for _, part := range strings.Split(record, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		tags[strings.ToLower(strings.TrimSpace(kv[0]))] = strings.ToLower(strings.TrimSpace(kv[1]))
+	}
+	enforcing := func(p string) bool { return p == "reject" || p == "quarantine" }
+	if !enforcing(tags["p"]) {
+		return false
+	}
+	if sp, ok := tags["sp"]; ok && strings.TrimSpace(sp) != "" {
+		return enforcing(sp)
+	}
+	return true
+}

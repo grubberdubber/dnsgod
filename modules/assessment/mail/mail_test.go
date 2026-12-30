@@ -132,3 +132,52 @@ func TestMailNullMX(t *testing.T) {
 		t.Errorf("expected Null MX finding, got %+v", res.Findings)
 	}
 }
+
+func TestMailSPFMissingLoweredByEnforcingDMARC(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|MX":         {testutil.MX("example.com", "mail.example.com", 10, 300)},
+		"example.com|TXT":        {testutil.TXT("example.com", 300, "google-site-verification=abc")},
+		"_dmarc.example.com|TXT": {testutil.TXT("_dmarc.example.com", 300, "v=DMARC1; p=reject; sp=reject")},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, f := range res.Findings {
+		if f.Title != "SPF record missing" {
+			continue
+		}
+		if f.Severity != models.SeverityLow {
+			t.Errorf("SPF severity with p=reject/sp=reject = %s, want low", f.Severity)
+		}
+		if f.EffectiveClassification() != models.ClassificationRecommendation {
+			t.Errorf("SPF classification = %s, want recommendation", f.EffectiveClassification())
+		}
+		if !strings.Contains(f.Description, "DMARC") {
+			t.Errorf("SPF description must explain DMARC context: %q", f.Description)
+		}
+		return
+	}
+	t.Fatalf("SPF finding missing: %+v", res.Findings)
+}
+
+func TestMailSPFMissingStaysMediumWhenSubdomainDMARCUnaffected(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|MX":         {testutil.MX("example.com", "mail.example.com", 10, 300)},
+		"example.com|TXT":        {testutil.TXT("example.com", 300, "google-site-verification=abc")},
+		"_dmarc.example.com|TXT": {testutil.TXT("_dmarc.example.com", 300, "v=DMARC1; p=reject; sp=none")},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, f := range res.Findings {
+		if f.Title == "SPF record missing" {
+			if f.Severity != models.SeverityMedium {
+				t.Errorf("SPF severity with sp=none = %s, want medium", f.Severity)
+			}
+			return
+		}
+	}
+	t.Fatalf("SPF finding missing: %+v", res.Findings)
+}

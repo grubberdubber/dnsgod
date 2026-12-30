@@ -137,3 +137,69 @@ func TestRegistrarExpiredAndHTTPError(t *testing.T) {
 		t.Error("expected error for HTTP 404")
 	}
 }
+
+func TestRegistrarSpacedRDAPStatusesAreRecognized(t *testing.T) {
+	expiry := time.Now().UTC().AddDate(0, 0, 200)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rdap+json")
+		fmt.Fprint(w, rdapBody([]string{
+			"client delete prohibited", "client transfer prohibited", "client update prohibited",
+			"server delete prohibited", "server transfer prohibited", "server update prohibited",
+		}, expiry))
+	}))
+	defer srv.Close()
+
+	opts := models.Options{Extra: map[string]string{"rdap_url": srv.URL + "/domain/example.com"}}
+	res, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Errorf("spaced RDAP lock statuses must be recognized as locked, got %+v", res.Findings)
+	}
+	if res.Data["rdap_http_status"] != http.StatusOK {
+		t.Errorf("rdap_http_status = %v, want 200", res.Data["rdap_http_status"])
+	}
+	if res.Data["transfer_locked"] != true {
+		t.Errorf("transfer_locked = %v, want true", res.Data["transfer_locked"])
+	}
+}
+
+func TestRegistrarEmptyStatusListDoesNotReportMissingLocks(t *testing.T) {
+	expiry := time.Now().UTC().AddDate(0, 0, 200)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rdap+json")
+		fmt.Fprint(w, rdapBody(nil, expiry))
+	}))
+	defer srv.Close()
+
+	opts := models.Options{Extra: map[string]string{"rdap_url": srv.URL + "/domain/example.com"}}
+	res, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Errorf("empty RDAP status list must not create lock findings, got %+v", res.Findings)
+	}
+	if got, _ := res.Data["status_check"].(string); got == "" {
+		t.Errorf("expected status_check note for empty RDAP statuses, data=%v", res.Data)
+	}
+}
+
+func TestRegistrarServerLockCoversClientLock(t *testing.T) {
+	expiry := time.Now().UTC().AddDate(0, 0, 200)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rdap+json")
+		fmt.Fprint(w, rdapBody([]string{"server transfer prohibited", "server delete prohibited"}, expiry))
+	}))
+	defer srv.Close()
+
+	opts := models.Options{Extra: map[string]string{"rdap_url": srv.URL + "/domain/example.com"}}
+	res, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Errorf("server locks must cover client locks, got %+v", res.Findings)
+	}
+}

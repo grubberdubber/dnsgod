@@ -185,17 +185,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			"Passive subdomains discovered via CT logs",
 			fmt.Sprintf("%d unique hostname(s) were found in Certificate Transparency logs. Full list in result data.", len(names))).
 			WithEvidence(utilities.EvidenceDetail("crt.sh ?q=%."+domain, "CT", "sample hostnames", strings.Join(sample, ", "))).
+			WithClassification(models.ClassificationInventory).WithAssetType("domain").
 			WithTag("subdomain", "passive", "ct"))
-		for _, name := range names {
-			if name == domain {
-				continue
-			}
-			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, name,
-				"Subdomain discovered from CT logs",
-				"Certificate Transparency logs contain "+name+".").
-				WithEvidence(utilities.EvidenceDetail("crt.sh", "CT", "hostname", name)).
-				WithTag("subdomain", "passive"))
-		}
 	}
 
 	data := map[string]any{

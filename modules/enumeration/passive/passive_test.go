@@ -7,6 +7,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/grubberdubber/dnsgod/internal/core"
+	"github.com/grubberdubber/dnsgod/internal/resolver/testutil"
+	"github.com/grubberdubber/dnsgod/internal/scope"
+	"github.com/grubberdubber/dnsgod/pkg/models"
 )
 
 func TestFetchCTRetriesAndCaches(t *testing.T) {
@@ -76,5 +83,40 @@ func TestFetchCTFailsAfterRetriesOnBadGateway(t *testing.T) {
 	ctCacheMu.Unlock()
 	if cached {
 		t.Error("failed response must not be cached")
+	}
+}
+
+func TestPassiveRunEmitsOneInventoryFinding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"common_name":"a.example.com","name_value":"a.example.com\nb.example.com\nc.example.com"}]`))
+	}))
+	defer srv.Close()
+
+	oldBase := crtBaseURL
+	crtBaseURL = srv.URL
+	ctCacheMu.Lock()
+	ctCache = map[string]ctCacheEntry{}
+	ctCacheMu.Unlock()
+	t.Cleanup(func() { crtBaseURL = oldBase })
+
+	g, err := scope.New([]string{"example.com"}, nil, false)
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	ctx := core.WithDeps(context.Background(), core.Deps{Resolver: &testutil.MockQuerier{}, Guard: g, Log: zerolog.Nop()})
+	res, err := New().Run(ctx, models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(res.Findings) != 1 {
+		t.Fatalf("expected one CT summary finding, got %d: %+v", len(res.Findings), res.Findings)
+	}
+	f := res.Findings[0]
+	if f.Severity != models.SeverityInfo || f.EffectiveClassification() != models.ClassificationInventory {
+		t.Errorf("CT summary = %s/%s, want info/inventory", f.Severity, f.EffectiveClassification())
+	}
+	if hosts, _ := res.Data["hostnames_found"].(int); hosts != 3 {
+		t.Errorf("hostnames_found = %v, want 3", res.Data["hostnames_found"])
 	}
 }

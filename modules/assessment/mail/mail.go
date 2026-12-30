@@ -246,6 +246,21 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		}
 	}
 
+	// SPF+DMARC correlation: an enforcing DMARC policy constrains spoofing
+	// even when SPF is absent, so the finding becomes a low recommendation.
+	if utilities.DMARCEnforcingPolicy(dmarcVal) {
+		for i := range findings {
+			if findings[i].Title != "SPF record missing" {
+				continue
+			}
+			if findings[i].Severity == models.SeverityMedium || findings[i].Severity == models.SeverityLow {
+				findings[i].Severity = models.SeverityLow
+				findings[i].Classification = models.ClassificationRecommendation
+				findings[i].Description = fmt.Sprintf("%s has no SPF TXT record, but DMARC enforces a reject/quarantine policy for the domain and subdomains. DMARC limits spoofing impact; publish SPF for alignment and reliable delivery.", domain)
+			}
+		}
+	}
+
 	// --- DKIM selectors ---
 	selectors := append([]string(nil), defaultDKIMSelectors...)
 	if v := opts.ExtraValue("dkim_selectors", ""); v != "" {
@@ -280,7 +295,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				"DKIM selector found: "+sel,
 				"DKIM public key published at "+name+".").
 				WithEvidence(utilities.Evidence(name, "TXT", v)).
-				WithReference("RFC 6376").WithTag("email", "dkim"))
+				WithReference("RFC 6376").WithTag("email", "dkim").
+				WithClassification(models.ClassificationInventory).WithAssetType("subdomain").WithRecordType("TXT"))
 			break
 		}
 	}

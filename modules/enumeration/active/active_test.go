@@ -119,3 +119,46 @@ func TestActiveRequiresDomain(t *testing.T) {
 		t.Fatal("expected error for empty domain")
 	}
 }
+
+func TestActiveSPFMissingLoweredByEnforcingDMARC(t *testing.T) {
+	records := testRecords()
+	delete(records, "example.com|TXT")
+	records["_dmarc.example.com|TXT"] = []dns.RR{testutil.TXT("_dmarc.example.com", 300, "v=DMARC1; p=reject; sp=reject")}
+	res, err := runWithRecords(t, []string{"example.com"}, records)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, f := range res.Findings {
+		if f.Title != "SPF record missing" {
+			continue
+		}
+		if f.Severity != models.SeverityLow || f.EffectiveClassification() != models.ClassificationRecommendation {
+			t.Errorf("SPF finding = %s/%s, want low/recommendation", f.Severity, f.EffectiveClassification())
+		}
+		return
+	}
+	t.Fatalf("SPF finding missing: %+v", res.Findings)
+}
+
+func TestActiveDKIMFindingUsesSelectorAsset(t *testing.T) {
+	records := testRecords()
+	records["google._domainkey.example.com|TXT"] = []dns.RR{
+		testutil.TXT("google._domainkey.example.com", 300, "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A"),
+	}
+	res, err := runWithRecords(t, []string{"example.com"}, records)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, f := range res.Findings {
+		if f.Title == "DKIM selector found: google" {
+			if f.AffectedAsset != "google._domainkey.example.com" {
+				t.Errorf("DKIM affected asset = %q, want selector host", f.AffectedAsset)
+			}
+			if f.EffectiveClassification() != models.ClassificationInventory {
+				t.Errorf("DKIM classification = %s, want inventory", f.EffectiveClassification())
+			}
+			return
+		}
+	}
+	t.Fatalf("DKIM finding missing: %+v", res.Findings)
+}
