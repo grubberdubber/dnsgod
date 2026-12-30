@@ -1,0 +1,26 @@
+# Binaries
+bin/
+dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# Reports produced locally
+reports/
+*.html
+!docs/**/*.html
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Logs
+logs/
+*.log
+
+# Local env
+.env
+.env.*

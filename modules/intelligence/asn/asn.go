@@ -1,0 +1,168 @@
+// Package asn implements intelligence.asn: ASN, prefix and organisation
+// mapping via Team Cymru DNS-origin lookups.
+package asn
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/grubberdubber/dnsgod/internal/core"
+	"github.com/grubberdubber/dnsgod/pkg/models"
+	"github.com/grubberdubber/dnsgod/pkg/utilities"
+)
+
+// Module implements intelligence.asn.
+type Module struct{}
+
+// New returns the module.
+func New() *Module { return &Module{} }
+
+func (m *Module) Name() string              { return "intelligence.asn" }
+func (m *Module) Category() models.Category { return models.CategoryIntelligence }
+func (m *Module) Mode() models.Mode         { return models.ModeAssessment }
+func (m *Module) Tier() models.Tier         { return models.TierActive }
+func (m *Module) Description() string {
+	return "ASN, prefix, country and organisation intelligence for resolved IPs via Team Cymru DNS lookups."
+}
+
+// Run maps target A records to ASN information.
+func (m *Module) Run(ctx context.Context, target models.Target, opts models.Options) (models.Result, error) {
+	started := time.Now()
+	deps, err := core.DepsFrom(ctx)
+	if err != nil {
+		return models.Result{}, err
+	}
+	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target.Domain)), ".")
+	if domain == "" {
+		return models.Result{}, fmt.Errorf("intelligence.asn: domain target required")
+	}
+	if err := deps.Guard.ValidateDomain(domain); err != nil {
+		return models.Result{}, err
+	}
+
+	ans, qerr := deps.Resolver.Query(ctx, domain, dns.TypeA)
+	if qerr != nil {
+		return models.Result{}, fmt.Errorf("intelligence.asn: A lookup failed: %w", qerr)
+	}
+	var ips []string
+	for _, rr := range ans {
+		if a, ok := rr.(*dns.A); ok {
+			ips = append(ips, a.A.String())
+		}
+	}
+	ips = utilities.UniqueStrings(ips)
+	if len(ips) == 0 {
+		return utilities.Result(m.Name(), target, started, nil, map[string]any{"skipped": "no A records"}), nil
+	}
+
+	findings := []models.Finding{}
+	entries := []map[string]any{}
+	orgCache := map[string]string{}
+
+	for _, ip := range ips {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		if err := deps.Guard.ValidateIP(ip); err != nil {
+			continue
+		}
+		rev := reverseIPv4(ip)
+		if rev == "" {
+			continue
+		}
+		originName := rev + ".origin.asn.cymru.com"
+		txts, oerr := queryTXT(ctx, deps, originName)
+		if oerr != nil || len(txts) == 0 {
+			continue
+		}
+		asn, prefix, country, registry, date := parseOrigin(txts[0])
+		if asn == "" {
+			continue
+		}
+		org := ""
+		if cached, ok := orgCache[asn]; ok {
+			org = cached
+		} else {
+			orgTXT, aerr := queryTXT(ctx, deps, "AS"+asn+".asn.cymru.com")
+			if aerr == nil && len(orgTXT) > 0 {
+				org = parseOrg(orgTXT[0])
+			}
+			orgCache[asn] = org
+		}
+		entry := map[string]any{
+			"ip": ip, "asn": asn, "prefix": prefix, "country": country,
+			"registry": registry, "date": date, "org": org,
+		}
+		entries = append(entries, entry)
+
+		title := "ASN mapping: AS" + asn
+		if org != "" {
+			title += " (" + org + ")"
+		}
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, ip,
+			title,
+			fmt.Sprintf("IP %s belongs to AS%s (prefix %s, country %s, registry %s, allocated %s, org %s).", ip, asn, prefix, country, registry, date, org)).
+			WithEvidence(utilities.Evidence(originName, "TXT", txts[0])).
+			WithTag("asn", "intelligence"))
+	}
+
+	data := map[string]any{"ips": ips, "asn_map": entries}
+	return utilities.Result(m.Name(), target, started, findings, data), nil
+}
+
+func queryTXT(ctx context.Context, deps core.Deps, name string) ([]string, error) {
+	ans, err := deps.Resolver.Query(ctx, name, dns.TypeTXT)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, rr := range ans {
+		if t, ok := rr.(*dns.TXT); ok {
+			out = append(out, strings.Join(t.Txt, ""))
+		}
+	}
+	return out, nil
+}
+
+func reverseIPv4(ip string) string {
+	parts := strings.Split(ip, ".")
+	if len(parts) != 4 {
+		return ""
+	}
+	return parts[3] + "." + parts[2] + "." + parts[1] + "." + parts[0]
+}
+
+func parseOrigin(txt string) (asn, prefix, country, registry, date string) {
+	parts := strings.Split(txt, "|")
+	if len(parts) > 0 {
+		fields := strings.Fields(parts[0])
+		if len(fields) > 0 {
+			asn = fields[0]
+		}
+	}
+	if len(parts) > 1 {
+		prefix = strings.TrimSpace(parts[1])
+	}
+	if len(parts) > 2 {
+		country = strings.TrimSpace(parts[2])
+	}
+	if len(parts) > 3 {
+		registry = strings.TrimSpace(parts[3])
+	}
+	if len(parts) > 4 {
+		date = strings.TrimSpace(parts[4])
+	}
+	return
+}
+
+func parseOrg(txt string) string {
+	parts := strings.Split(txt, "|")
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(parts[len(parts)-1])
+}

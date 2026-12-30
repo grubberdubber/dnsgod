@@ -1,0 +1,112 @@
+// Package utilities contains small helpers shared by modules.
+package utilities
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/grubberdubber/dnsgod/pkg/models"
+)
+
+// Result builds a module Result with timestamps filled in.
+func Result(module string, target models.Target, started time.Time, findings []models.Finding, data map[string]any) models.Result {
+	now := time.Now().UTC()
+	if findings == nil {
+		findings = []models.Finding{}
+	}
+	return models.Result{
+		Module:     module,
+		Target:     target,
+		Findings:   findings,
+		Data:       data,
+		StartedAt:  started.UTC(),
+		FinishedAt: now,
+		Duration:   now.Sub(started.UTC()),
+	}
+}
+
+// Evidence builds an evidence entry with the current timestamp.
+func Evidence(query, qtype string, response any) models.Evidence {
+	return models.Evidence{
+		Query:      query,
+		Type:       qtype,
+		Response:   Stringify(response),
+		ObservedAt: time.Now().UTC(),
+	}
+}
+
+// EvidenceDetail builds an evidence entry from a free-form detail string.
+func EvidenceDetail(query, qtype, detail string, response any) models.Evidence {
+	return models.Evidence{
+		Query:      query,
+		Type:       qtype,
+		Detail:     detail,
+		Response:   Stringify(response),
+		ObservedAt: time.Now().UTC(),
+	}
+}
+
+// Stringify renders an arbitrary value into a compact human-readable string.
+func Stringify(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	case []dns.RR:
+		parts := make([]string, 0, len(t))
+		for _, rr := range t {
+			parts = append(parts, rr.String())
+		}
+		return strings.Join(parts, " | ")
+	case []string:
+		return strings.Join(t, ", ")
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+}
+
+// RRsString renders DNS resource records as a single line.
+func RRsString(rrs []dns.RR) string {
+	parts := make([]string, 0, len(rrs))
+	for _, rr := range rrs {
+		parts = append(parts, rr.String())
+	}
+	return strings.Join(parts, " | ")
+}
+
+// UniqueStrings returns sorted unique non-empty strings.
+func UniqueStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+// AnswersByType filters answer RRs by type.
+func AnswersByType(rrs []dns.RR, qtype uint16) []dns.RR {
+	var out []dns.RR
+	for _, rr := range rrs {
+		if rr.Header().Rrtype == qtype {
+			out = append(out, rr)
+		}
+	}
+	return out
+}

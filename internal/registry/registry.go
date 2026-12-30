@@ -1,0 +1,68 @@
+// Package registry wires every built-in DNSGod module into a core.Registry.
+package registry
+
+import (
+	"fmt"
+
+	"github.com/grubberdubber/dnsgod/internal/core"
+
+	assessCache "github.com/grubberdubber/dnsgod/modules/assessment/cache_security"
+	assessRebinding "github.com/grubberdubber/dnsgod/modules/assessment/rebinding"
+	assessSpoofing "github.com/grubberdubber/dnsgod/modules/assessment/spoofing"
+	assessTakeover "github.com/grubberdubber/dnsgod/modules/assessment/takeover"
+	assessZoneTransfer "github.com/grubberdubber/dnsgod/modules/assessment/zone_transfer"
+	attackCachePoison "github.com/grubberdubber/dnsgod/modules/attacks/cache_poison"
+	attackMITM "github.com/grubberdubber/dnsgod/modules/attacks/mitm_dns"
+	attackRebinding "github.com/grubberdubber/dnsgod/modules/attacks/rebinding"
+	attackSpoofingSim "github.com/grubberdubber/dnsgod/modules/attacks/spoofing_sim"
+	enumActive "github.com/grubberdubber/dnsgod/modules/enumeration/active"
+	enumBruteforce "github.com/grubberdubber/dnsgod/modules/enumeration/bruteforce"
+	enumPassive "github.com/grubberdubber/dnsgod/modules/enumeration/passive"
+	enumPermutation "github.com/grubberdubber/dnsgod/modules/enumeration/permutation"
+	enumReverse "github.com/grubberdubber/dnsgod/modules/enumeration/reverse"
+	intelASN "github.com/grubberdubber/dnsgod/modules/intelligence/asn"
+	intelCertificates "github.com/grubberdubber/dnsgod/modules/intelligence/certificates"
+	intelCloud "github.com/grubberdubber/dnsgod/modules/intelligence/cloud"
+	intelInfrastructure "github.com/grubberdubber/dnsgod/modules/intelligence/infrastructure"
+	protoDNS "github.com/grubberdubber/dnsgod/modules/protocol/dns"
+	protoDNSSEC "github.com/grubberdubber/dnsgod/modules/protocol/dnssec"
+	protoDoH "github.com/grubberdubber/dnsgod/modules/protocol/doh"
+	protoDoQ "github.com/grubberdubber/dnsgod/modules/protocol/doq"
+	protoDoT "github.com/grubberdubber/dnsgod/modules/protocol/dot"
+)
+
+// New builds a Registry with every built-in module registered.
+func New() (*core.Registry, error) {
+	r := core.NewRegistry()
+	mods := []core.Module{
+		enumActive.New(),
+		enumBruteforce.New(),
+		enumPassive.New(),
+		enumPermutation.New(),
+		enumReverse.New(),
+		protoDNS.New(),
+		protoDNSSEC.New(),
+		protoDoH.New(),
+		protoDoT.New(),
+		protoDoQ.New(),
+		assessZoneTransfer.New(),
+		assessCache.New(),
+		assessRebinding.New(),
+		assessSpoofing.New(),
+		assessTakeover.New(),
+		attackMITM.New(),
+		attackSpoofingSim.New(),
+		attackCachePoison.New(),
+		attackRebinding.New(),
+		intelASN.New(),
+		intelCertificates.New(),
+		intelCloud.New(),
+		intelInfrastructure.New(),
+	}
+	for _, m := range mods {
+		if err := r.Register(m); err != nil {
+			return nil, fmt.Errorf("registry: %w", err)
+		}
+	}
+	return r, nil
+}

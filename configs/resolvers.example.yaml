@@ -1,0 +1,14 @@
+# Example resolver pool for DNSGod.
+# Use with: dnsgod scan <target> --resolvers <ip>[,<ip>...]
+# The YAML file is a reference; --resolvers accepts IPs or IP:port.
+servers:
+  - 1.1.1.1
+  - 1.0.0.1
+  - 8.8.8.8
+  - 8.8.4.4
+  - 9.9.9.9
+timeout: 5s
+attempts: 2
+tcp: false
+edns0: false
+edns0_size: 1232
