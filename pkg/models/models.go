@@ -64,6 +64,15 @@ func ParseSeverity(s string) (Severity, bool) {
 	return "", false
 }
 
+// Confidence expresses how certain DNSGod is about a finding.
+type Confidence string
+
+const (
+	ConfidenceLow    Confidence = "low"
+	ConfidenceMedium Confidence = "medium"
+	ConfidenceHigh   Confidence = "high"
+)
+
 // SeverityRank returns a numeric rank for ordering.
 func SeverityRank(s Severity) int {
 	switch s {
@@ -142,19 +151,23 @@ type Evidence struct {
 
 // Finding is a single security-relevant observation.
 type Finding struct {
-	ID           string     `json:"id"`
-	Title        string     `json:"title"`
-	Module       string     `json:"module"`
-	Category     Category   `json:"category"`
-	Severity     Severity   `json:"severity"`
-	Description  string     `json:"description"`
-	Target       string     `json:"target"`
-	Status       string     `json:"status,omitempty"`
-	Evidence     []Evidence `json:"evidence,omitempty"`
-	References   []string   `json:"references,omitempty"`
-	Reproduction string     `json:"reproduction,omitempty"`
-	Tags         []string   `json:"tags,omitempty"`
-	Timestamp    time.Time  `json:"timestamp"`
+	ID            string     `json:"id"`
+	Title         string     `json:"title"`
+	Module        string     `json:"module"`
+	Category      Category   `json:"category"`
+	Severity      Severity   `json:"severity"`
+	Description   string     `json:"description"`
+	Target        string     `json:"target"`
+	AffectedAsset string     `json:"affected_asset,omitempty"`
+	Confidence    Confidence `json:"confidence,omitempty"`
+	Occurrences   int        `json:"occurrences,omitempty"`
+	Remediation   string     `json:"remediation,omitempty"`
+	Status        string     `json:"status,omitempty"`
+	Evidence      []Evidence `json:"evidence,omitempty"`
+	References    []string   `json:"references,omitempty"`
+	Reproduction  string     `json:"reproduction,omitempty"`
+	Tags          []string   `json:"tags,omitempty"`
+	Timestamp     time.Time  `json:"timestamp"`
 }
 
 // NewFinding builds a finding with a deterministic slug identifier.
@@ -194,9 +207,27 @@ func (f Finding) WithTag(tags ...string) Finding {
 	return f
 }
 
-// WithStatus sets the verification status (e.g. potential, verified).
+// WithStatus sets the verification status (e.g. observed, potential, verified).
 func (f Finding) WithStatus(status string) Finding {
 	f.Status = status
+	return f
+}
+
+// WithConfidence sets the confidence of the finding.
+func (f Finding) WithConfidence(c Confidence) Finding {
+	f.Confidence = c
+	return f
+}
+
+// WithAsset sets the affected asset (defaults to Target when omitted).
+func (f Finding) WithAsset(asset string) Finding {
+	f.AffectedAsset = asset
+	return f
+}
+
+// WithRemediation sets the recommended fix or hardening action.
+func (f Finding) WithRemediation(text string) Finding {
+	f.Remediation = text
 	return f
 }
 

@@ -4,12 +4,14 @@ package reporting
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/grubberdubber/dnsgod/internal/engine"
 	"github.com/grubberdubber/dnsgod/pkg/models"
@@ -89,10 +91,12 @@ func RenderWithOptions(r Report, format string, opts RenderOptions) ([]byte, err
 		return renderHTML(r)
 	case "sarif":
 		return renderSARIF(r)
+	case "csv":
+		return renderCSV(r)
 	case "terminal", "text", "txt":
 		return []byte(renderTerminal(r, opts)), nil
 	default:
-		return nil, fmt.Errorf("reporting: unsupported format %q (use json, jsonl, md, html, sarif, terminal)", format)
+		return nil, fmt.Errorf("reporting: unsupported format %q (use json, jsonl, md, html, sarif, csv, terminal)", format)
 	}
 }
 
@@ -161,6 +165,18 @@ func renderMarkdown(r Report) []byte {
 	for i, f := range r.Findings {
 		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(string(f.Severity)), f.Title)
 		fmt.Fprintf(&b, "- **ID:** `%s`\n- **Module:** `%s`\n- **Category:** %s\n- **Target:** %s\n", f.ID, f.Module, f.Category, f.Target)
+		if f.AffectedAsset != "" && f.AffectedAsset != f.Target {
+			fmt.Fprintf(&b, "- **Affected asset:** %s\n", f.AffectedAsset)
+		}
+		if f.Confidence != "" {
+			fmt.Fprintf(&b, "- **Confidence:** %s\n", f.Confidence)
+		}
+		if f.Occurrences > 1 {
+			fmt.Fprintf(&b, "- **Occurrences:** %d\n", f.Occurrences)
+		}
+		if f.Remediation != "" {
+			fmt.Fprintf(&b, "- **Remediation:** %s\n", f.Remediation)
+		}
 		if f.Status != "" {
 			fmt.Fprintf(&b, "- **Status:** %s\n", f.Status)
 		}
@@ -245,15 +261,28 @@ func renderTerminal(r Report, opts RenderOptions) string {
 	}
 	for _, f := range r.Findings {
 		badge := fmt.Sprintf("[%-8s]", strings.ToUpper(string(f.Severity)))
-		fmt.Fprintf(&b, "  %s %-34s %s\n", paint(badge, severityColor(f.Severity), color), f.Module, f.Title)
+		fmt.Fprintf(&b, "  %s %-34s %s\n", paint(badge, severityColor(f.Severity), color), sanitizeInline(f.Module), sanitizeInline(f.Title))
+		meta := make([]string, 0, 3)
+		if f.AffectedAsset != "" && f.AffectedAsset != f.Target {
+			meta = append(meta, "asset: "+f.AffectedAsset)
+		}
 		if f.Status != "" {
-			fmt.Fprintf(&b, "             %s\n", paint("status: "+f.Status, ansiDim, color))
+			meta = append(meta, "status: "+f.Status)
+		}
+		if f.Confidence != "" {
+			meta = append(meta, "confidence: "+string(f.Confidence))
+		}
+		if f.Occurrences > 1 {
+			meta = append(meta, fmt.Sprintf("occurrences: %d", f.Occurrences))
+		}
+		if len(meta) > 0 {
+			fmt.Fprintf(&b, "             %s\n", paint(strings.Join(meta, " \u00b7 "), ansiDim, color))
 		}
 	}
 	if len(r.Errors) > 0 {
 		b.WriteString("\nModule errors:\n")
 		for _, e := range r.Errors {
-			fmt.Fprintf(&b, "  - %s\n", paint(e, ansiRed, color))
+			fmt.Fprintf(&b, "  - %s\n", paint(sanitizeInline(e), ansiRed, color))
 		}
 	}
 	if !opts.Quiet {
@@ -312,7 +341,7 @@ Started {{.StartedAt.Format "2006-01-02 15:04:05 MST"}} · Finished {{.FinishedA
 {{range .Findings}}
 <div class="finding {{.Severity}}">
   <span class="badge">{{.Severity}}</span> <strong>{{.Title}}</strong>
-  <p class="meta"><code>{{.ID}}</code> · module <code>{{.Module}}</code> · {{.Category}} · target <code>{{.Target}}</code>{{if .Status}} · status <strong>{{.Status}}</strong>{{end}}</p>
+  <p class="meta"><code>{{.ID}}</code> · module <code>{{.Module}}</code> · {{.Category}} · target <code>{{.Target}}</code>{{if .AffectedAsset}} · asset <code>{{.AffectedAsset}}</code>{{end}}{{if .Confidence}} · confidence <strong>{{.Confidence}}</strong>{{end}}{{if .Status}} · status <strong>{{.Status}}</strong>{{end}}{{if gt .Occurrences 1}} · occurrences <strong>{{.Occurrences}}</strong>{{end}}</p>
   <p>{{.Description}}</p>
   {{if .Reproduction}}<p><strong>Reproduction:</strong> <code>{{.Reproduction}}</code></p>{{end}}
   {{if .References}}<p class="meta">References: {{range .References}}<code>{{.}}</code> {{end}}</p>{{end}}
@@ -448,10 +477,13 @@ func renderSARIF(r Report) ([]byte, error) {
 				ArtifactLocation: sarifArtifact{URI: f.Target},
 			}}},
 			Properties: map[string]any{
-				"severity": f.Severity,
-				"module":   f.Module,
-				"status":   f.Status,
-				"evidence": f.Evidence,
+				"severity":       f.Severity,
+				"confidence":     f.Confidence,
+				"module":         f.Module,
+				"status":         f.Status,
+				"occurrences":    f.Occurrences,
+				"affected_asset": f.AffectedAsset,
+				"evidence":       f.Evidence,
 			},
 		})
 	}
@@ -484,6 +516,80 @@ func sarifLevel(s models.Severity) string {
 	default:
 		return "note"
 	}
+}
+
+// sanitizeInline removes control characters (including ANSI escape) from
+// untrusted text before it is printed to a terminal or text report.
+func sanitizeInline(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r == '\r' || r == 0x1b || r == 0x7f || r < 0x20 || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// csvSafe neutralizes spreadsheet formula injection in CSV cells.
+func csvSafe(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
+}
+
+func renderCSV(r Report) ([]byte, error) {
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	header := []string{"id", "severity", "confidence", "status", "module", "category", "target", "affected_asset", "occurrences", "title", "description", "evidence", "remediation", "references", "timestamp"}
+	if err := w.Write(header); err != nil {
+		return nil, err
+	}
+	for _, f := range r.Findings {
+		ev := make([]string, 0, len(f.Evidence))
+		for _, e := range f.Evidence {
+			ev = append(ev, strings.TrimSpace(e.Query+" "+e.Type+" "+e.Response+" "+e.Detail))
+		}
+		asset := f.AffectedAsset
+		if asset == "" {
+			asset = f.Target
+		}
+		row := []string{
+			f.ID,
+			string(f.Severity),
+			string(f.Confidence),
+			f.Status,
+			f.Module,
+			string(f.Category),
+			f.Target,
+			asset,
+			fmt.Sprintf("%d", f.Occurrences),
+			csvSafe(sanitizeInline(f.Title)),
+			csvSafe(sanitizeInline(f.Description)),
+			csvSafe(strings.Join(ev, "; ")),
+			csvSafe(f.Remediation),
+			csvSafe(strings.Join(f.References, "; ")),
+			f.Timestamp.Format(time.RFC3339),
+		}
+		if err := w.Write(row); err != nil {
+			return nil, err
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func renderHTML(r Report) ([]byte, error) {

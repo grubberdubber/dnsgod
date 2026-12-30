@@ -75,13 +75,16 @@ func TestAmplificationHighTXTAndANY(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	anyF := hasTitle(res, "via ANY query")
-	if anyF == nil || anyF.Severity != models.SeverityHigh {
-		t.Errorf("expected high ANY amplification finding, got %+v", res.Findings)
+	anyF := hasTitle(res, "ANY query returns resource records")
+	if anyF == nil || anyF.Severity != models.SeverityLow {
+		t.Errorf("expected low ANY amplification potential finding, got %+v", res.Findings)
 	}
-	txtF := hasTitle(res, "via TXT query")
-	if txtF == nil || txtF.Severity != models.SeverityHigh {
-		t.Errorf("expected high TXT amplification finding, got %+v", res.Findings)
+	txtF := hasTitle(res, "High TXT response amplification potential")
+	if txtF == nil || txtF.Severity != models.SeverityMedium {
+		t.Errorf("expected medium TXT amplification potential finding, got %+v", res.Findings)
+	}
+	if txtF != nil && txtF.Status != "potential" {
+		t.Errorf("TXT amplification status = %q, want potential", txtF.Status)
 	}
 	results, _ := res.Data["results"].([]map[string]any)
 	if len(results) != 1 {

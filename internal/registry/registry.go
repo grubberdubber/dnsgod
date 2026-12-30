@@ -23,6 +23,7 @@ import (
 	attackSpoofingSim "github.com/grubberdubber/dnsgod/modules/attacks/spoofing_sim"
 	enumActive "github.com/grubberdubber/dnsgod/modules/enumeration/active"
 	enumBruteforce "github.com/grubberdubber/dnsgod/modules/enumeration/bruteforce"
+	enumDNSSD "github.com/grubberdubber/dnsgod/modules/enumeration/dnssd"
 	enumHygiene "github.com/grubberdubber/dnsgod/modules/enumeration/hygiene"
 	enumNSEC3 "github.com/grubberdubber/dnsgod/modules/enumeration/nsec3"
 	enumPassive "github.com/grubberdubber/dnsgod/modules/enumeration/passive"
@@ -40,6 +41,9 @@ import (
 	protoDoQ "github.com/grubberdubber/dnsgod/modules/protocol/doq"
 	protoDoT "github.com/grubberdubber/dnsgod/modules/protocol/dot"
 	protoEDNS "github.com/grubberdubber/dnsgod/modules/protocol/edns"
+	protoHTTPS "github.com/grubberdubber/dnsgod/modules/protocol/https"
+	protoLLMNR "github.com/grubberdubber/dnsgod/modules/protocol/llmnr"
+	protoMDNS "github.com/grubberdubber/dnsgod/modules/protocol/mdns"
 )
 
 // New builds a Registry with every built-in module registered.
@@ -48,6 +52,7 @@ func New() (*core.Registry, error) {
 	mods := []core.Module{
 		enumActive.New(),
 		enumBruteforce.New(),
+		enumDNSSD.New(),
 		enumHygiene.New(),
 		enumNSEC3.New(),
 		enumPassive.New(),
@@ -61,6 +66,9 @@ func New() (*core.Registry, error) {
 		protoDoT.New(),
 		protoDoQ.New(),
 		protoEDNS.New(),
+		protoHTTPS.New(),
+		protoLLMNR.New(),
+		protoMDNS.New(),
 		assessZoneTransfer.New(),
 		assessAmplification.New(),
 		assessCAA.New(),

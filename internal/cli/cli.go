@@ -10,12 +10,14 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 
@@ -74,6 +76,9 @@ Quick examples (short flags, nmap-style):
 	root.AddCommand(newVersionCommand())
 	root.AddCommand(newServeCommand())
 	root.AddCommand(newValidateCommand())
+	root.AddCommand(newReportCommand())
+	root.AddCommand(newFindingsCommand())
+	root.AddCommand(newDoctorCommand())
 	return root
 }
 
@@ -104,6 +109,7 @@ func (d durationValue) Type() string { return "duration" }
 
 type scanFlags struct {
 	profile       string
+	target        string
 	scope         []string
 	cidrs         []string
 	allowPrivate  bool
@@ -135,6 +141,7 @@ type scanFlags struct {
 func (f *scanFlags) bind(cmd *cobra.Command) {
 	fl := cmd.Flags()
 	fl.StringVarP(&f.profile, "profile", "p", "active", "scan profile: passive, active, deep, attack, custom")
+	fl.StringVar(&f.target, "target", "", "primary target (domain or CIDR); may also be given as a positional argument")
 	fl.StringSliceVarP(&f.scope, "scope", "s", nil, "authorized domains (comma-separated or repeated); required for active/deep/attack")
 	fl.StringSliceVar(&f.cidrs, "cidr", nil, "authorized CIDR ranges (comma-separated or repeated)")
 	fl.BoolVar(&f.allowPrivate, "allow-private", false, "allow private/loopback IP targets")
@@ -147,7 +154,7 @@ func (f *scanFlags) bind(cmd *cobra.Command) {
 	fl.IntVarP(&f.concurrency, "concurrency", "T", 0, "worker concurrency (0 = profile default)")
 	fl.StringVarP(&f.wordlist, "wordlist", "w", "", "wordlist file for brute-force/permutation/NSEC3 modules")
 	fl.IntVarP(&f.depth, "depth", "d", 0, "analysis depth hint (e.g. NSEC walk limit)")
-	fl.StringVarP(&f.format, "format", "f", "terminal", "output format: terminal, json, jsonl, md, html, sarif")
+	fl.StringVarP(&f.format, "format", "f", "terminal", "output format: terminal, json, jsonl, md, html, sarif, csv")
 	fl.StringSliceVarP(&f.category, "category", "C", nil, "only run modules in these categories: enum, protocol, assessment, attack, intelligence, all")
 	fl.StringSliceVar(&f.preset, "preset", nil, "weakness preset(s): mail, dnssec, takeover, hijack, amplification, cert, zone, hygiene, enum, protocol, intel, attack")
 	fl.StringSliceVarP(&f.modules, "modules", "m", nil, "explicit module names to run (single name or comma-separated)")
@@ -207,6 +214,12 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 	scopeDomains := splitList(f.scope)
 	scopeCIDRs := splitList(f.cidrs)
 	target = strings.TrimSpace(target)
+	if ft := strings.TrimSpace(f.target); ft != "" {
+		if target != "" && target != ft {
+			return fmt.Errorf("conflicting targets: positional %q and --target %q", target, ft)
+		}
+		target = ft
+	}
 	if target == "" {
 		switch {
 		case len(scopeDomains) > 0:
@@ -526,6 +539,78 @@ Examples:
 	}
 	flags.bind(run)
 	cmd.AddCommand(run)
+
+	// modules inspect/info <name>: show the full manifest of one module.
+	var inspectJSON bool
+	inspect := &cobra.Command{
+		Use:     "inspect <module>",
+		Aliases: []string{"info", "show"},
+		Short:   "Show detailed information about one module",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reg, err := registry.New()
+			if err != nil {
+				return err
+			}
+			m, ok := reg.Get(args[0])
+			if !ok {
+				return fmt.Errorf("unknown module %q (see 'dnsgod modules list')", args[0])
+			}
+			row := moduleRow{
+				Name:        m.Name(),
+				Category:    string(m.Category()),
+				Tier:        string(m.Tier()),
+				Mode:        string(m.Mode()),
+				Description: m.Description(),
+			}
+			if inspectJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(row)
+			}
+			fmt.Printf("NAME          %s\n", row.Name)
+			fmt.Printf("CATEGORY      %s\n", row.Category)
+			fmt.Printf("MODE          %s\n", row.Mode)
+			fmt.Printf("TIER          %s\n", row.Tier)
+			fmt.Printf("DESCRIPTION   %s\n", row.Description)
+			return nil
+		},
+	}
+	inspect.Flags().BoolVarP(&inspectJSON, "json", "j", false, "output module manifest as JSON")
+	cmd.AddCommand(inspect)
+
+	// modules search <query>: find modules by name, category or description.
+	search := &cobra.Command{
+		Use:   "search <query>",
+		Short: "Search modules by name, category or description",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reg, err := registry.New()
+			if err != nil {
+				return err
+			}
+			q := strings.ToLower(args[0])
+			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(w, "NAME\tCATEGORY\tTIER\tDESCRIPTION")
+			count := 0
+			for _, m := range reg.List() {
+				hay := strings.ToLower(m.Name() + " " + string(m.Category()) + " " + m.Description())
+				if !strings.Contains(hay, q) {
+					continue
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.Name(), m.Category(), m.Tier(), m.Description())
+				count++
+			}
+			if err := w.Flush(); err != nil {
+				return err
+			}
+			if count == 0 {
+				return fmt.Errorf("no modules match %q", args[0])
+			}
+			return nil
+		},
+	}
+	cmd.AddCommand(search)
 	return cmd
 }
 
@@ -691,4 +776,241 @@ func loadWordlist(path string) ([]string, error) {
 		words = append(words, line)
 	}
 	return words, nil
+}
+
+// reportDoc mirrors the JSON report written by -f json so offline commands
+// (report inspect, findings list/export) can consume it.
+type reportDoc struct {
+	Tool        string            `json:"tool"`
+	Version     string            `json:"version"`
+	GeneratedAt time.Time         `json:"generated_at"`
+	Target      models.Target     `json:"target"`
+	Profile     string            `json:"profile"`
+	Scope       string            `json:"scope"`
+	Summary     reporting.Summary `json:"summary"`
+	Findings    []models.Finding  `json:"findings"`
+	Errors      []string          `json:"errors"`
+}
+
+func loadReportDoc(path string) (reportDoc, error) {
+	var doc reportDoc
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return doc, fmt.Errorf("read report %q: %w", path, err)
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return doc, fmt.Errorf("parse report %q: %w", path, err)
+	}
+	if doc.Findings == nil {
+		doc.Findings = []models.Finding{}
+	}
+	return doc, nil
+}
+
+func (d reportDoc) report() reporting.Report {
+	summary := d.Summary
+	if summary.BySeverity == nil {
+		summary.BySeverity = map[string]int{}
+		for _, f := range d.Findings {
+			summary.BySeverity[string(f.Severity)]++
+		}
+		summary.Total = len(d.Findings)
+	}
+	return reporting.Report{
+		Tool:        d.Tool,
+		Version:     d.Version,
+		GeneratedAt: d.GeneratedAt,
+		Target:      d.Target,
+		Profile:     d.Profile,
+		Scope:       d.Scope,
+		Summary:     summary,
+		Findings:    d.Findings,
+		Errors:      d.Errors,
+	}
+}
+
+func newReportCommand() *cobra.Command {
+	cmd := &cobra.Command{Use: "report", Short: "Inspect saved DNSGod JSON reports"}
+	inspect := &cobra.Command{
+		Use:   "inspect <report.json>",
+		Short: "Summarize a saved JSON report",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			doc, err := loadReportDoc(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Tool:        %s %s\n", doc.Tool, doc.Version)
+			fmt.Printf("Target:      %s\n", doc.Target.Domain)
+			fmt.Printf("Profile:     %s\n", doc.Profile)
+			fmt.Printf("Scope:       %s\n", doc.Scope)
+			fmt.Printf("Generated:   %s\n", doc.GeneratedAt.Format(time.RFC3339))
+			fmt.Printf("Findings:    %d\n", len(doc.Findings))
+			sev := map[string]int{}
+			conf := map[string]int{}
+			status := map[string]int{}
+			modules := map[string]int{}
+			for _, f := range doc.Findings {
+				sev[string(f.Severity)]++
+				if f.Confidence != "" {
+					conf[string(f.Confidence)]++
+				}
+				if f.Status != "" {
+					status[f.Status]++
+				}
+				modules[f.Module]++
+			}
+			fmt.Println("\nBy severity:")
+			for _, s := range []models.Severity{models.SeverityCritical, models.SeverityHigh, models.SeverityMedium, models.SeverityLow, models.SeverityInfo} {
+				fmt.Printf("  %-8s %d\n", strings.ToUpper(string(s)), sev[string(s)])
+			}
+			fmt.Println("By confidence:")
+			for _, c := range []string{"high", "medium", "low"} {
+				if conf[c] > 0 {
+					fmt.Printf("  %-8s %d\n", strings.ToUpper(c), conf[c])
+				}
+			}
+			fmt.Println("By verification status:")
+			for _, st := range []string{"verified", "potential", "observed", "inconclusive"} {
+				if status[st] > 0 {
+					fmt.Printf("  %-12s %d\n", strings.ToUpper(st), status[st])
+				}
+			}
+			fmt.Println("By module:")
+			names := make([]string, 0, len(modules))
+			for n := range modules {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				fmt.Printf("  %-32s %d\n", n, modules[n])
+			}
+			if len(doc.Errors) > 0 {
+				fmt.Println("Execution warnings:")
+				for _, e := range doc.Errors {
+					fmt.Printf("  - %s\n", e)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.AddCommand(inspect)
+	return cmd
+}
+
+func newFindingsCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "findings",
+		Aliases: []string{"fnd"},
+		Short:   "List or export findings from a saved JSON report",
+	}
+	var minSev, status, format, output string
+	list := &cobra.Command{
+		Use:   "list <report.json>",
+		Short: "List findings from a saved JSON report",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			doc, err := loadReportDoc(args[0])
+			if err != nil {
+				return err
+			}
+			minRank := 0
+			if minSev != "" {
+				sev, ok := models.ParseSeverity(minSev)
+				if !ok {
+					return fmt.Errorf("invalid --min-severity %q", minSev)
+				}
+				minRank = models.SeverityRank(sev)
+			}
+			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tSEVERITY\tCONFIDENCE\tSTATUS\tMODULE\tASSET\tTITLE")
+			n := 0
+			for _, f := range doc.Findings {
+				if minRank > 0 && models.SeverityRank(f.Severity) < minRank {
+					continue
+				}
+				if status != "" && !strings.EqualFold(f.Status, status) {
+					continue
+				}
+				asset := f.AffectedAsset
+				if asset == "" {
+					asset = f.Target
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.ID, strings.ToUpper(string(f.Severity)), f.Confidence, f.Status, f.Module, asset, f.Title)
+				n++
+			}
+			if err := w.Flush(); err != nil {
+				return err
+			}
+			if n == 0 {
+				fmt.Println("No findings match the filter.")
+			}
+			return nil
+		},
+	}
+	list.Flags().StringVar(&minSev, "min-severity", "", "only findings at or above this severity")
+	list.Flags().StringVar(&status, "status", "", "only findings with this verification status (verified, potential, observed, inconclusive)")
+	cmd.AddCommand(list)
+
+	export := &cobra.Command{
+		Use:   "export <report.json>",
+		Short: "Export findings in another format (csv, json, jsonl, sarif, md, html)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			doc, err := loadReportDoc(args[0])
+			if err != nil {
+				return err
+			}
+			out, err := reporting.Render(doc.report(), format)
+			if err != nil {
+				return err
+			}
+			if output == "" || output == "-" {
+				_, err = os.Stdout.Write(out)
+				return err
+			}
+			if err := os.WriteFile(output, out, 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("Wrote %d bytes to %s\n", len(out), output)
+			return nil
+		},
+	}
+	export.Flags().StringVarP(&format, "format", "f", "csv", "output format: csv, json, jsonl, sarif, md, html")
+	export.Flags().StringVarP(&output, "output", "o", "", "output file (default stdout)")
+	cmd.AddCommand(export)
+	return cmd
+}
+
+func newDoctorCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check the local environment and DNSGod configuration",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			failed := false
+			fmt.Printf("DNSGod:        %s\n", Version)
+			fmt.Printf("Go runtime:    %s (%s/%s)\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			reg, err := registry.New()
+			if err != nil {
+				fmt.Printf("[ERROR] registry: %v\n", err)
+				failed = true
+			} else {
+				fmt.Printf("[OK]    registry: %d modules registered\n", len(reg.List()))
+			}
+			if c, err := dns.ClientConfigFromFile("/etc/resolv.conf"); err != nil {
+				fmt.Printf("[WARN]  resolv.conf: %v (use -r/--resolvers)\n", err)
+			} else if len(c.Servers) == 0 {
+				fmt.Println("[WARN]  resolv.conf: no nameservers configured (use -r/--resolvers)")
+			} else {
+				fmt.Printf("[OK]    resolv.conf: %s (port %s, timeout %ds)\n", strings.Join(c.Servers, ", "), c.Port, c.Timeout)
+			}
+			fmt.Printf("[OK]    report formats: terminal, json, jsonl, md, html, sarif, csv\n")
+			wd, _ := os.Getwd()
+			fmt.Printf("[OK]    working directory: %s\n", wd)
+			if failed {
+				return fmt.Errorf("doctor found %d problem(s)", 1)
+			}
+			return nil
+		},
+	}
 }

@@ -81,7 +81,7 @@ var Presets = map[string]Preset{
 	},
 	"enum": {
 		Name:        "enum",
-		Modules:     []string{"enumeration.active", "enumeration.srv", "enumeration.reverse", "enumeration.permutation", "enumeration.bruteforce", "enumeration.wildcard"},
+		Modules:     []string{"enumeration.active", "enumeration.dnssd", "enumeration.srv", "enumeration.reverse", "enumeration.permutation", "enumeration.bruteforce", "enumeration.wildcard"},
 		Description: "Active enumeration, SRV services, reverse PTR, permutations, brute force and wildcard detection.",
 	},
 	"hijack": {
@@ -101,8 +101,13 @@ var Presets = map[string]Preset{
 	},
 	"protocol": {
 		Name:        "protocol",
-		Modules:     []string{"protocol.dns", "protocol.dnssec", "protocol.doh", "protocol.dot", "protocol.doq", "protocol.edns"},
-		Description: "DNS, DNSSEC, DoH, DoT, DoQ and EDNS protocol checks.",
+		Modules:     []string{"protocol.dns", "protocol.dnssec", "protocol.doh", "protocol.dot", "protocol.doq", "protocol.edns", "protocol.https", "protocol.mdns", "protocol.llmnr"},
+		Description: "DNS, DNSSEC, DoH, DoT, DoQ, EDNS, SVCB/HTTPS, mDNS and LLMNR protocol checks.",
+	},
+	"local": {
+		Name:        "local",
+		Modules:     []string{"protocol.mdns", "protocol.llmnr", "enumeration.dnssd"},
+		Description: "Local network naming: multicast DNS, LLMNR responder exposure and unicast DNS-SD service enumeration.",
 	},
 	"intel": {
 		Name:        "intel",

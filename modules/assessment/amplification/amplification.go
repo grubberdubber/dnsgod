@@ -117,14 +117,10 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			entry["any_factor"] = factor
 			entry["rcode"] = dns.RcodeToString[resp.Rcode]
 			if nonHINFO > 0 {
-				sev := models.SeverityMedium
-				title := "ANY query returns resource records (DNS amplification surface)"
-				if factor >= 10 {
-					sev = models.SeverityHigh
-					title = fmt.Sprintf("High DNS amplification factor via ANY query (%.1fx)", factor)
-				}
-				findings = append(findings, models.NewFinding(m.Name(), m.Category(), sev, domain, title,
-					fmt.Sprintf("Nameserver %s answers ANY for %s with %d record(s) (%d bytes response vs %d bytes request, factor %.1fx). RFC 8482 recommends minimal ANY answers (HINFO) to remove this amplification vector.", addr, domain, nonHINFO, respBytes, reqBytes, factor)).
+				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+					"ANY query returns resource records (amplification potential)",
+					fmt.Sprintf("Nameserver %s answers ANY for %s with %d record(s) (%d bytes response vs %d bytes request, factor %.1fx). RFC 8482 recommends minimal ANY answers (HINFO). This is an amplification surface, not proof of an exploitable DoS: real impact depends on source-address spoofing, UDP exposure and response rate limiting.", addr, domain, nonHINFO, respBytes, reqBytes, factor)).
+					WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 					WithEvidence(utilities.Evidence(addr, "ANY (RD=0)", fmt.Sprintf("records=%d response=%dB request=%dB factor=%.1fx", nonHINFO, respBytes, reqBytes, factor))).
 					WithReference("RFC 8482", "CWE-400").WithTag("amplification", "ddos", "any"))
 			}
@@ -144,15 +140,17 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			entry["txt_factor"] = factor
 			switch {
 			case factor >= 10:
-				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
-					fmt.Sprintf("High DNS amplification exposure via TXT query (%.1fx)", factor),
-					fmt.Sprintf("Nameserver %s returns %d TXT record(s) for %s: %d bytes response vs %d bytes request (factor %.1fx). Spoofed UDP queries with this source can be reflected for DDoS amplification.", addr, len(resp.Answer), domain, respBytes, reqBytes, factor)).
+				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
+					"High TXT response amplification potential (>=10x)",
+					fmt.Sprintf("Nameserver %s returns %d TXT record(s) for %s: %d bytes response vs %d bytes request (factor %.1fx). Spoofed UDP queries can reflect this response size; this is a potential reflection surface, not a confirmed DDoS vulnerability. Check recursion policy, UDP exposure and rate limiting before assessing impact.", addr, len(resp.Answer), domain, respBytes, reqBytes, factor)).
+					WithStatus("potential").WithConfidence(models.ConfidenceMedium).
 					WithEvidence(utilities.Evidence(addr, "TXT (RD=0)", fmt.Sprintf("records=%d response=%dB request=%dB factor=%.1fx", len(resp.Answer), respBytes, reqBytes, factor))).
 					WithReference("CWE-400").WithTag("amplification", "ddos", "txt"))
 			case factor >= 3:
-				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-					fmt.Sprintf("Moderate DNS amplification exposure via TXT query (%.1fx)", factor),
-					fmt.Sprintf("Nameserver %s returns a TXT response of %d bytes vs %d bytes request (factor %.1fx) for %s.", addr, respBytes, reqBytes, factor, domain)).
+				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+					"Moderate TXT response amplification potential (3x-10x)",
+					fmt.Sprintf("Nameserver %s returns a TXT response of %d bytes vs %d bytes request (factor %.1fx) for %s. Low reflection ratio; impact is limited without recursion exposure or spoofed UDP reachability.", addr, respBytes, reqBytes, factor, domain)).
+					WithStatus("potential").WithConfidence(models.ConfidenceHigh).
 					WithEvidence(utilities.Evidence(addr, "TXT (RD=0)", fmt.Sprintf("records=%d response=%dB request=%dB factor=%.1fx", len(resp.Answer), respBytes, reqBytes, factor))).
 					WithReference("CWE-400").WithTag("amplification", "ddos", "txt"))
 			}
@@ -178,9 +176,10 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			entry["dnssec_response_bytes"] = respBytes
 			entry["dnssec_factor"] = factor
 			if rrsigs > 0 && factor >= 10 {
-				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-					fmt.Sprintf("DNSSEC responses enlarge DNS amplification factor (%.1fx)", factor),
-					fmt.Sprintf("Nameserver %s returns RRSIG records with DO=1 for %s: %d bytes response vs %d bytes request (factor %.1fx). DNSSEC signatures increase the reflection potential.", addr, domain, respBytes, reqBytes, factor)).
+				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+					"DNSSEC responses enlarge amplification potential (>=10x)",
+					fmt.Sprintf("Nameserver %s returns RRSIG records with DO=1 for %s: %d bytes response vs %d bytes request (factor %.1fx). DNSSEC signatures increase the response size; this is a size observation, not a confirmed vulnerability.", addr, domain, respBytes, reqBytes, factor)).
+					WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 					WithEvidence(utilities.Evidence(addr, "A +DO (RD=0)", fmt.Sprintf("rrsigs=%d response=%dB request=%dB factor=%.1fx", rrsigs, respBytes, reqBytes, factor))).
 					WithReference("CWE-400").WithTag("amplification", "dnssec"))
 			}

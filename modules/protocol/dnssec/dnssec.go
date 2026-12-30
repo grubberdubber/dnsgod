@@ -69,29 +69,69 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	data["dnskey_count"] = len(keys)
 	if !dnskeyPresent {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-			"DNSSEC not enabled",
-			"No DNSKEY records were returned for the zone. The domain lacks cryptographic authenticity and integrity protection.").
+			"DNSSEC signing not enabled (unsigned zone)",
+			"No DNSKEY records were returned for the zone. The domain lacks cryptographic authenticity and integrity protection; this is a hardening gap, not a broken DNSSEC chain.").
+			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 			WithEvidence(utilities.Evidence(domain, "DNSKEY", utilities.RRsString(keyAns))).
-			WithReference("CWE-345").WithTag("dnssec"))
+			WithReference("CWE-345").WithTag("dnssec", "unsigned"))
 	}
 
 	// DS record at the parent.
 	dsAns, _ := deps.Resolver.Query(ctx, domain, dns.TypeDS)
 	dsCount := len(utilities.AnswersByType(dsAns, dns.TypeDS))
 	data["ds_count"] = dsCount
+	// Classification: a zone that publishes DNSKEYs without a parent DS is an
+	// unsigned/insecure delegation, not by itself a broken chain.
 	if dnskeyPresent && dsCount == 0 {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
-			"Missing DS record (broken DNSSEC chain)",
-			"The zone publishes DNSKEY records but no DS record exists at the parent. Validating resolvers treat the delegation as insecure or bogus.").
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+			"Insecure delegation: DNSKEY published without parent DS record",
+			"The zone publishes DNSKEY records but the parent publishes no DS record. Validating resolvers classify the delegation as insecure: DNSSEC is not enforced for this zone. This is not a broken chain until a DS is expected; publish the DS at the registrar/registry to activate validation.").
+			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 			WithEvidence(utilities.Evidence(domain, "DS", utilities.RRsString(dsAns))).
-			WithReference("RFC 4035").WithTag("dnssec"))
+			WithReference("RFC 4035", "RFC 4035 section 5.2").WithTag("dnssec", "insecure-delegation"))
 	}
 	if !dnskeyPresent && dsCount > 0 {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
-			"Orphaned DS record",
-			"A DS record exists at the parent but the zone publishes no DNSKEY records. This breaks DNSSEC validation.").
+			"Orphaned DS record breaks DNSSEC validation",
+			"A DS record exists at the parent but the zone publishes no DNSKEY records. Validating resolvers receive a bogus answer for signed queries.").
+			WithStatus("verified").WithConfidence(models.ConfidenceHigh).
 			WithEvidence(utilities.Evidence(domain, "DS", utilities.RRsString(dsAns))).
-			WithReference("RFC 4035").WithTag("dnssec"))
+			WithReference("RFC 4035").WithTag("dnssec", "orphaned-ds"))
+	}
+	// DS/DNSKEY matching: a DS that does not match any published DNSKEY is a
+	// broken chain of trust (digest or key tag mismatch).
+	if dnskeyPresent && dsCount > 0 {
+		var dsList []*dns.DS
+		for _, rr := range dsAns {
+			if d, ok := rr.(*dns.DS); ok {
+				dsList = append(dsList, d)
+			}
+		}
+		mismatched := []string{}
+		for _, ds := range dsList {
+			matched := false
+			for _, k := range keys {
+				if k.KeyTag() != ds.KeyTag || k.Algorithm != ds.Algorithm {
+					continue
+				}
+				computed := k.ToDS(ds.DigestType)
+				if computed != nil && strings.EqualFold(computed.Digest, ds.Digest) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				mismatched = append(mismatched, fmt.Sprintf("keytag=%d alg=%d digesttype=%d", ds.KeyTag, ds.Algorithm, ds.DigestType))
+			}
+		}
+		if len(mismatched) > 0 {
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
+				"DS record does not match any published DNSKEY (broken chain of trust)",
+				"The parent DS record(s) do not match the current DNSKEY set of the zone: "+strings.Join(mismatched, ", ")+". Validating resolvers return SERVFAIL (bogus) until the DS is updated to the active key.").
+				WithStatus("verified").WithConfidence(models.ConfidenceHigh).
+				WithEvidence(utilities.Evidence(domain, "DS/DNSKEY", strings.Join(mismatched, ", "))).
+				WithReference("RFC 4035", "RFC 4034").WithTag("dnssec", "ds-mismatch"))
+		}
 	}
 
 	// Algorithm and key strength review.
@@ -149,8 +189,9 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
 			"Expired RRSIG signature",
 			"DNSSEC signatures are expired: "+strings.Join(expired, ", ")+". Validating resolvers will return SERVFAIL.").
+			WithStatus("verified").WithConfidence(models.ConfidenceHigh).
 			WithEvidence(utilities.Evidence(domain, "RRSIG", strings.Join(expired, ", "))).
-			WithReference("RFC 4035").WithTag("dnssec"))
+			WithReference("RFC 4035").WithTag("dnssec", "expired-signature"))
 	}
 	if len(premature) > 0 {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
@@ -164,9 +205,11 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	nsecNames := walkNSEC(ctx, deps, domain, opts.Depth)
 	data["nsec_walked_names"] = nsecNames
 	if len(nsecNames) > 0 {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-			"NSEC zone walking exposes zone contents",
-			fmt.Sprintf("NSEC records allow enumerating zone names. %d name(s) were walked, for example: %s.", len(nsecNames), strings.Join(sample(nsecNames, 5), ", "))).
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+			"NSEC zone walking reveals zone names (exposure)",
+			fmt.Sprintf("NSEC records allow enumerating zone names. %d name(s) were walked, for example: %s. This is an exposure/impact question: some zones accept enumeration, but sensitive internal names should not be enumerable.", len(nsecNames), strings.Join(sample(nsecNames, 5), ", "))).
+			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
+			WithRemediation("Consider NSEC3 (with opt-out) or minimize NSEC span exposure if zone names are sensitive.").
 			WithEvidence(utilities.Evidence(domain, "NSEC", strings.Join(sample(nsecNames, 10), ", "))).
 			WithReference("CWE-200", "RFC 4035").WithTag("dnssec", "enumeration"))
 	}

@@ -159,7 +159,17 @@ func TestDelegationProbeError(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("expected probes on nameserver IPs in scope")
 	}
-	if !hasTitle(res, "did not answer") {
-		t.Errorf("expected probe error lame finding, got %+v", res.Findings)
+	if !hasTitle(res, "inconclusive") {
+		t.Errorf("expected inconclusive probe finding, got %+v", res.Findings)
+	}
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, "inconclusive") {
+			if f.Severity != models.SeverityLow || f.Status != "inconclusive" || f.Confidence != models.ConfidenceLow {
+				t.Errorf("inconclusive probe finding = sev %s status %s conf %s", f.Severity, f.Status, f.Confidence)
+			}
+			if strings.Contains(strings.ToLower(f.Title), "lame delegation") {
+				t.Errorf("timeout must not be reported as lame delegation: %q", f.Title)
+			}
+		}
 	}
 }

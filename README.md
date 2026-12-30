@@ -8,7 +8,8 @@ framework DNS-first de enumeración, análisis de protocolo, evaluación de segu
 
 - **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`), logging estructurado (`zerolog`).
 - **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red.
-- **34 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **38 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **Hallazgos con confianza y estado**: severidad, `confidence` (high/medium/low), `status` (verified/potential/observed/inconclusive), deduplicación con `occurrences` y evidencia combinada, y `remediation`.
 - **Módulos críticos**: delegación NS (lame/glue/seriales), CAA, RDAP del registrador (transfer lock/expiry), amplificación DNS y wildcard.
 - **Evidencia reproducible**: cada hallazgo incluye query, tipo, respuesta/detalle y timestamp; severidad, estado (`potential`/`verified`), CWE/CVE/RFC/ATT&CK y tags.
 - **Reporting**: terminal, JSON, JSONL, Markdown, HTML y SARIF 2.1 (para pipelines y visores de seguridad).
@@ -61,6 +62,13 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 # Informes
 ./bin/dnsgod scan example.com -p active -s example.com -f html -o report.html
 ./bin/dnsgod scan example.com -p active -s example.com -f sarif -o report.sarif
+./bin/dnsgod scan example.com -p active -s example.com -f csv -o findings.csv
+./bin/dnsgod modules inspect protocol.dnssec
+./bin/dnsgod modules search mdns
+./bin/dnsgod findings list report.json --min-severity medium
+./bin/dnsgod findings export report.json -f csv -o findings.csv
+./bin/dnsgod report inspect report.json
+./bin/dnsgod doctor
 ./bin/dnsgod validate report.json
 
 # Pipeline: filtrar ruido y fallar con exit code 2 si hay findings >= high
@@ -97,7 +105,7 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 | | `--cidr` | CIDRs autorizados (para `enumeration.reverse`, ataques a resolvers en scope) |
 | | `--allow-private` | Permite IPs privadas/loopback en scope |
 | `-C` | `--category` | Solo módulos de la categoría: `enum`/`enumeration`, `protocol`/`proto`, `assessment`/`assess`, `attack`, `intelligence`/`intel`, `all` |
-| | `--preset` | Preset de debilidades: `mail`, `dnssec`, `takeover`, `hijack`, `amplification`, `cert`, `zone`, `hygiene`, `enum`, `protocol`, `intel`, `attack` (ver `dnsgod presets`) |
+| | `--preset` | Preset de debilidades: `mail`, `dnssec`, `takeover`, `hijack`, `amplification`, `cert`, `zone`, `hygiene`, `enum`, `protocol`, `local`, `intel`, `attack` (ver `dnsgod presets`) |
 | `-m` | `--modules` | Módulos explícitos (uno solo o lista); se valida contra el perfil |
 | `-x` | `--exclude` | Módulos a excluir de la selección |
 | `-l` | `--list` | Lista los módulos que se ejecutarían y sale |
@@ -109,7 +117,8 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 | | `--tcp`, `--edns0` | Transporte/EDNS0 del resolver pool |
 | `-w` | `--wordlist` | Archivo de palabras para bruteforce/permutación |
 | `-d` | `--depth` | Pista de profundidad (p.ej. límite del NSEC walk) |
-| `-f` | `--format` | `terminal`, `json`, `jsonl`, `md`, `html`, `sarif` |
+| `-f` | `--format` | `terminal`, `json`, `jsonl`, `md`, `html`, `sarif`, `csv` |
+| | `--target` | Objetivo principal explícito (alternativa al argumento posicional) |
 | `-o` | `--output` | Archivo de salida (default stdout; `-` = stdout) |
 | | `--min-severity` | Solo conserva findings con severidad >= `info`/`low`/`medium`/`high`/`critical` |
 | | `--fail-on` | Sale con código 2 si hay algún finding con severidad >= el valor indicado |
@@ -150,7 +159,7 @@ internal/
   scope/                    ScopeGuard (autorización obligatoria)
   plugins/                  (reservado para plugins externos JSON-RPC)
   reporting/                Render JSON/JSONL/MD/HTML/SARIF/terminal + Validate
-  registry/                 Registro de los 34 módulos built-in
+  registry/                 Registro de los 38 módulos built-in
   cli/                      Comandos Cobra
 modules/
   enumeration/{passive,active,bruteforce,permutation,reverse}/

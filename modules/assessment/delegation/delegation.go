@@ -182,26 +182,56 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				q.SetQuestion(dns.Fqdn(domain), dns.TypeSOA)
 				q.RecursionDesired = false
 				resp, qerr := exchanger.ExchangeTo(ctx, addr, q, "udp")
-				entry := map[string]any{"server": addr, "ns": host}
+				entry := map[string]any{"server": addr, "ns": host, "transport": "udp"}
+				if qerr != nil {
+					// Retry over TCP before drawing conclusions: a UDP timeout
+					// or filtering does not prove a lame delegation.
+					resp, qerr = exchanger.ExchangeTo(ctx, addr, q, "tcp")
+					entry["transport"] = "tcp"
+				}
 				if qerr != nil {
 					entry["error"] = qerr.Error()
-					entry["lame"] = true
+					entry["inconclusive"] = true
 					probes = append(probes, entry)
-					findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, host,
-						"Lame delegation: nameserver did not answer the SOA probe",
-						fmt.Sprintf("Nameserver %s (%s) did not answer an authoritative SOA query for %s: %v.", host, addr, domain, qerr)).
+					findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, host,
+						"Nameserver SOA probe inconclusive (no response)",
+						fmt.Sprintf("Nameserver %s (%s) did not answer the SOA query for %s over UDP or TCP: %v. A timeout or connectivity error does not prove lame delegation; the probe is inconclusive.", host, addr, domain, qerr)).
+						WithStatus("inconclusive").WithConfidence(models.ConfidenceLow).
 						WithEvidence(utilities.Evidence(addr, "SOA (RD=0)", qerr.Error())).
-						WithReference("RFC 1034", "CWE-1006").WithTag("delegation", "lame"))
+						WithReference("RFC 1034").WithTag("delegation", "inconclusive"))
 					continue
 				}
 				entry["rcode"] = dns.RcodeToString[resp.Rcode]
 				entry["authoritative"] = resp.Authoritative
-				if !resp.Authoritative || resp.Rcode != dns.RcodeSuccess {
+				if resp.Rcode == dns.RcodeSuccess && !resp.Authoritative {
 					entry["lame"] = true
 					probes = append(probes, entry)
 					findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, host,
 						"Lame delegation: nameserver is not authoritative for the zone",
-						fmt.Sprintf("Nameserver %s (%s) answered the SOA query for %s with AA=%t rcode=%s. It is not serving the zone authoritatively.", host, addr, domain, resp.Authoritative, dns.RcodeToString[resp.Rcode])).
+						fmt.Sprintf("Nameserver %s (%s) answered the SOA query for %s over %s with NOERROR and AA=false. It answered non-authoritatively and does not serve the zone as an authoritative server.", host, addr, domain, entry["transport"])).
+						WithStatus("verified").WithConfidence(models.ConfidenceHigh).
+						WithEvidence(utilities.Evidence(addr, "SOA (RD=0)", fmt.Sprintf("AA=%t rcode=%s transport=%s", resp.Authoritative, dns.RcodeToString[resp.Rcode], entry["transport"]))).
+						WithReference("RFC 1034", "CWE-1006").WithTag("delegation", "lame"))
+					continue
+				}
+				if resp.Rcode == dns.RcodeRefused || resp.Rcode == dns.RcodeNotAuth {
+					entry["lame"] = true
+					probes = append(probes, entry)
+					findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, host,
+						"Nameserver refused the SOA query (delegation or ACL issue)",
+						fmt.Sprintf("Nameserver %s (%s) answered the SOA query for %s with rcode=%s. This can indicate a lame delegation or an access-control policy; compare with the parent delegation before concluding.", host, addr, domain, dns.RcodeToString[resp.Rcode])).
+						WithStatus("potential").WithConfidence(models.ConfidenceMedium).
+						WithEvidence(utilities.Evidence(addr, "SOA (RD=0)", fmt.Sprintf("AA=%t rcode=%s", resp.Authoritative, dns.RcodeToString[resp.Rcode]))).
+						WithReference("RFC 1034", "CWE-1006").WithTag("delegation", "lame", "refused"))
+					continue
+				}
+				if resp.Rcode != dns.RcodeSuccess {
+					entry["lame"] = true
+					probes = append(probes, entry)
+					findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, host,
+						"Nameserver returned "+dns.RcodeToString[resp.Rcode]+" for the zone SOA (possible lame delegation)",
+						fmt.Sprintf("Nameserver %s (%s) answered the SOA query for %s with rcode=%s. The response suggests the server does not hold the zone, but verify the parent delegation and server configuration before confirming.", host, addr, domain, dns.RcodeToString[resp.Rcode])).
+						WithStatus("potential").WithConfidence(models.ConfidenceMedium).
 						WithEvidence(utilities.Evidence(addr, "SOA (RD=0)", fmt.Sprintf("AA=%t rcode=%s", resp.Authoritative, dns.RcodeToString[resp.Rcode]))).
 						WithReference("RFC 1034", "CWE-1006").WithTag("delegation", "lame"))
 					continue

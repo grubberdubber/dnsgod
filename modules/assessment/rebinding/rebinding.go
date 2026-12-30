@@ -83,35 +83,32 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	}
 
 	if len(ttls) > 0 {
-		if minTTL <= 5 {
-			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-				"Very low TTL enables DNS rebinding",
-				fmt.Sprintf("The domain resolves with a minimum TTL of %d second(s). Very low TTLs let a malicious or compromised zone alternate answers quickly (DNS rebinding).", minTTL)).
+		if minTTL <= 30 {
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
+				"Low TTL record (rebinding precondition)",
+				fmt.Sprintf("The domain resolves with a minimum TTL of %d second(s). Short TTLs are a precondition that lets a zone alternate answers quickly; this alone does not demonstrate a rebinding vulnerability.", minTTL)).
+				WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 				WithEvidence(utilities.Evidence(domain, "A", utilities.RRsString(aAns))).
-				WithReference("CWE-350").WithTag("rebinding"))
-		} else if minTTL <= 30 {
-			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
-				"Low TTL record",
-				fmt.Sprintf("The domain resolves with a minimum TTL of %d second(s), which is short and can support fast answer changes.", minTTL)).
-				WithEvidence(utilities.Evidence(domain, "A", utilities.RRsString(aAns))).
-				WithTag("rebinding"))
+				WithReference("CWE-350").WithTag("rebinding", "precondition"))
 		}
 	}
 
 	if len(special) > 0 {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
-			"Private or special IP address published (rebinding risk)",
-			"The domain publishes private, loopback or link-local addresses: "+strings.Join(special, ", ")+". Browsers and applications that trust this name can be steered to internal services.").
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
+			"Private or special IP address published (potential rebinding exposure)",
+			"The domain publishes private, loopback or link-local addresses: "+strings.Join(special, ", ")+". Applications that trust this name can be steered toward internal services; impact depends on the client and network controls (potential exposure, not a verified application vulnerability).").
+			WithStatus("potential").WithConfidence(models.ConfidenceMedium).
 			WithEvidence(utilities.Evidence(domain, "A/AAAA", strings.Join(special, ", "))).
 			WithReference("CWE-350", "CWE-918").WithTag("rebinding", "exposure"))
 	}
 
 	if len(ips) > 1 {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
-			"Multiple address records returned",
-			fmt.Sprintf("The name returns %d address record(s). Multiple answers are required for several rebinding and round-robin techniques.", len(ips))).
+			"Multiple address records returned (rebinding precondition)",
+			fmt.Sprintf("The name returns %d address record(s). Multiple answers are a precondition for several rebinding and round-robin techniques, not a vulnerability by itself.", len(ips))).
+			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 			WithEvidence(utilities.Evidence(domain, "A/AAAA", strings.Join(ips, ", "))).
-			WithTag("rebinding"))
+			WithTag("rebinding", "precondition"))
 	}
 
 	// Wildcard check.

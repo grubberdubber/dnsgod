@@ -213,8 +213,12 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 		if moduleErrs[i] != "" {
 			res.Errors = append(res.Errors, moduleErrs[i])
 		}
+		res.ModuleResults[i].Findings = DeduplicateFindings(res.ModuleResults[i].Findings)
 		res.Findings = append(res.Findings, res.ModuleResults[i].Findings...)
 	}
+	// Merge equivalent findings (same module, title and target) across
+	// observations, keeping all evidence.
+	res.Findings = DeduplicateFindings(res.Findings)
 	if minRank > 0 {
 		kept := make([]models.Finding, 0, len(res.Findings))
 		for _, f := range res.Findings {
