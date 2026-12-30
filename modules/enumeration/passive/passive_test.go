@@ -47,3 +47,34 @@ func TestFetchCTRetriesAndCaches(t *testing.T) {
 		t.Errorf("requests after cache hit = %d, want 2", got)
 	}
 }
+
+func TestFetchCTFailsAfterRetriesOnBadGateway(t *testing.T) {
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	oldBase := crtBaseURL
+	oldAttempts := ctMaxAttempts
+	crtBaseURL = srv.URL
+	ctMaxAttempts = 2
+	ctCacheMu.Lock()
+	ctCache = map[string]ctCacheEntry{}
+	ctCacheMu.Unlock()
+	t.Cleanup(func() { crtBaseURL = oldBase; ctMaxAttempts = oldAttempts })
+
+	if _, err := FetchCT(context.Background(), "bad.example", time.Second); err == nil {
+		t.Fatal("expected error after 502 responses")
+	}
+	if got := atomic.LoadInt32(&requests); got != 2 {
+		t.Errorf("requests = %d, want 2", got)
+	}
+	ctCacheMu.Lock()
+	_, cached := ctCache["bad.example"]
+	ctCacheMu.Unlock()
+	if cached {
+		t.Error("failed response must not be cached")
+	}
+}

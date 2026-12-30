@@ -138,11 +138,20 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	}
 	spfLookups := 0
 	if len(spfRecords) == 0 {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
-			"SPF record missing",
-			fmt.Sprintf("%s has no SPF TXT record. Receivers cannot distinguish authorized senders, which enables spoofing of the domain.", domain)).
+		hasMX := len(mxList) > 0 && !nullMX
+		sev := models.SeverityMedium
+		cls := models.ClassificationSecurity
+		desc := fmt.Sprintf("%s has no SPF TXT record. Receivers cannot distinguish authorized senders, which enables spoofing of the domain.", domain)
+		if !hasMX {
+			sev = models.SeverityInfo
+			cls = models.ClassificationObservation
+			desc = fmt.Sprintf("%s has no SPF TXT record, but it publishes no MX records (non-mail domain). Add SPF if mail sending is enabled.", domain)
+		}
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), sev, domain,
+			"SPF record missing", desc).
 			WithEvidence(utilities.Evidence(domain, "TXT", "no v=spf1 record")).
-			WithReference("RFC 7208", "CWE-290").WithTag("email", "spf"))
+			WithReference("RFC 7208", "CWE-290").WithTag("email", "spf").
+			WithClassification(cls).WithAssetType("domain").WithRecordType("TXT"))
 	} else {
 		if len(spfRecords) > 1 {
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
@@ -296,7 +305,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			"MTA-STS not configured",
 			fmt.Sprintf("%s has no _mta-sts TXT record (v=STSv1). SMTP transport security is not enforced through MTA-STS.", domain)).
 			WithEvidence(utilities.Evidence("_mta-sts."+domain, "TXT", "no v=STSv1 record")).
-			WithReference("RFC 8461").WithTag("email", "mta-sts"))
+			WithReference("RFC 8461").WithTag("email", "mta-sts").
+			WithClassification(models.ClassificationRecommendation).WithAssetType("domain").WithRecordType("TXT"))
 	} else {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"MTA-STS configured",

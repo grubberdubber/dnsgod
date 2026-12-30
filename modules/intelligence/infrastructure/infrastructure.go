@@ -141,7 +141,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			fmt.Sprintf("NS: %d host(s), MX: %d host(s), resolvable NS IPs: %d, resolvable MX IPs: %d, SPF includes: %d.",
 				len(nsHosts), len(mxHosts), len(nsIPs), len(mxIPs), len(includes))).
 			WithEvidence(utilities.Evidence(domain, "NS/MX/SOA", fmt.Sprintf("ns=%v mx=%v soa=%s", nsHosts, mxHosts, soaInfo))).
-			WithTag("infrastructure", "intelligence"),
+			WithTag("infrastructure", "intelligence").
+			WithClassification(models.ClassificationInventory).WithAssetType("infrastructure"),
 	}
 	if spf != "" && lookupCount > 10 {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,

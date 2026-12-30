@@ -141,9 +141,10 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	if len(serviceData) == 0 {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"No DNS-SD services discovered",
-			fmt.Sprintf("The DNS-SD meta-query %s returned no service PTR records and no explicit services were found. No DNS-SD based services are advertised in DNS for %s.", metaName, domain)).
+			fmt.Sprintf("The unicast DNS-SD meta-query %s returned no service PTR records. This only covers unicast DNS; link-local mDNS/DNS-SD (multicast) is not evaluated by this query.", metaName)).
 			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
-			WithReference("RFC 6763").WithTag("dnssd"))
+			WithReference("RFC 6763").WithTag("dnssd").
+			WithClassification(models.ClassificationObservation).WithAssetType("domain").WithRecordType("PTR"))
 	}
 	data := map[string]any{"meta_query": metaName, "services": serviceData}
 	return utilities.Result(m.Name(), target, started, findings, data), nil

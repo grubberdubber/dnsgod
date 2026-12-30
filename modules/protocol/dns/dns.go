@@ -108,11 +108,27 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	if trResp, terr := deps.Resolver.Exchange(ctx, tr); terr == nil && trResp != nil {
 		data["truncated_512"] = trResp.Truncated
 		if trResp.Truncated {
+			detail := "TC bit set"
+			desc := "TXT response exceeded the 512-byte UDP limit and set the TC bit. This is normal DNS behaviour when clients retry over TCP."
+			if te, ok := deps.Resolver.(tcpExchanger); ok {
+				tq := new(dns.Msg)
+				tq.SetQuestion(dns.Fqdn(domain), dns.TypeTXT)
+				tq.RecursionDesired = true
+				if tresp, terr := te.ExchangeTCP(ctx, tq); terr == nil && tresp != nil && !tresp.Truncated {
+					data["truncated_512_tcp_ok"] = true
+					detail += "; TCP retry succeeded"
+					desc += " The TCP retry returned a complete response."
+				} else {
+					data["truncated_512_tcp_ok"] = false
+					detail += "; TCP retry failed"
+					desc += " The TCP retry failed, so clients cannot recover the full answer."
+				}
+			}
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
-				"Response truncation observed",
-				"TXT response exceeded the 512-byte UDP limit and set the TC bit. Clients must retry over TCP.").
-				WithEvidence(utilities.Evidence(domain, "TXT/512", "TC bit set")).
-				WithTag("protocol"))
+				"Response truncation observed", desc).
+				WithEvidence(utilities.Evidence(domain, "TXT/512", detail)).
+				WithTag("protocol").
+				WithClassification(models.ClassificationObservation).WithAssetType("infrastructure").WithRecordType("TXT"))
 		}
 	}
 

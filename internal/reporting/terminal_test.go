@@ -114,3 +114,47 @@ func TestRenderTerminalDisplayFilterLimitGroupingAndEvidence(t *testing.T) {
 		t.Errorf("evidence must be hidden by default:\n%s", out)
 	}
 }
+
+func TestRenderTerminalSectionsAndFindingIdentity(t *testing.T) {
+	fSec := models.NewFinding("assessment.mail", models.CategoryAssessment, models.SeverityHigh, "example.com",
+		"SPF record missing", "desc").
+		WithStatus("potential").WithConfidence(models.ConfidenceHigh).
+		WithAsset("mail.example.com").WithAssetType("subdomain").WithRecordType("TXT")
+	fSec.Sources = []string{"assessment.mail", "enumeration.active"}
+	fRec := models.NewFinding("assessment.registrar", models.CategoryAssessment, models.SeverityLow, "example.com",
+		"Domain transfer lock is not set", "desc").
+		WithStatus("observed").WithClassification(models.ClassificationRecommendation).WithAssetType("registrar")
+	fObs := models.NewFinding("enumeration.records", models.CategoryEnumeration, models.SeverityInfo, "example.com",
+		"DNS MX records present", "desc").
+		WithStatus("observed").WithClassification(models.ClassificationInventory).WithAssetType("domain").WithRecordType("MX")
+	rep := Build(engine.ScanResult{
+		Target:   models.Target{Domain: "example.com"},
+		Profile:  "active",
+		Findings: []models.Finding{fSec, fRec, fObs},
+		Errors:   []string{"enumeration.passive: passive: crt.sh returned HTTP 502"},
+	}, "dnsgod", "test")
+	out, err := Render(rep, "terminal")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	s := string(out)
+	for _, want := range []string{
+		"SECURITY FINDINGS (1)",
+		"RECOMMENDATIONS (1)",
+		"OBSERVATIONS & INVENTORY (1)",
+		"[HIGH] [POTENTIAL] assessment.mail | mail.example.com | SPF record missing",
+		"sources: assessment.mail, enumeration.active",
+		"record: TXT",
+		"Execution warnings:",
+		"Breakdown: security 1 · recommendations 1 · observations/inventory 1",
+		"crt.sh returned HTTP 502",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("terminal output missing %q:\n%s", want, s)
+		}
+	}
+	quiet, _ := RenderWithOptions(rep, "terminal", RenderOptions{Quiet: true})
+	if strings.Contains(string(quiet), "SECURITY FINDINGS") || strings.Contains(string(quiet), "Breakdown:") {
+		t.Errorf("quiet output must not show sections or summary:\n%s", quiet)
+	}
+}

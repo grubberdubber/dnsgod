@@ -68,12 +68,13 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	dnskeyPresent := len(keys) > 0 && keyErr == nil
 	data["dnskey_count"] = len(keys)
 	if !dnskeyPresent {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"DNSSEC signing not enabled (unsigned zone)",
-			"No DNSKEY records were returned for the zone. The domain lacks cryptographic authenticity and integrity protection; this is a hardening gap, not a broken DNSSEC chain.").
+			"No DNSKEY records were returned for the zone. This is an unsigned zone (a configuration/hardening gap), not a broken DNSSEC chain.").
 			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 			WithEvidence(utilities.Evidence(domain, "DNSKEY", utilities.RRsString(keyAns))).
-			WithReference("CWE-345").WithTag("dnssec", "unsigned"))
+			WithReference("CWE-345").WithTag("dnssec", "unsigned").
+			WithClassification(models.ClassificationRecommendation).WithAssetType("domain").WithRecordType("DNSKEY"))
 	}
 
 	// DS record at the parent.

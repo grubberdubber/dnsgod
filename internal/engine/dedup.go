@@ -1,18 +1,22 @@
 package engine
 
 import (
+	"net"
 	"strings"
 
 	"github.com/grubberdubber/dnsgod/pkg/models"
 )
 
-// FindingFingerprint returns a stable key used to group equivalent findings.
-// Module, title and target identify a finding; evidence differences are kept
-// inside the merged finding.
+// FindingFingerprint returns a canonical key used to group equivalent
+// findings across modules. The normalized title and affected asset identify a
+// finding; module provenance, evidence and occurrences are merged into it.
 func FindingFingerprint(f models.Finding) string {
-	return strings.ToLower(strings.TrimSpace(f.Module)) + "|" +
-		strings.ToLower(strings.TrimSpace(f.Title)) + "|" +
-		strings.ToLower(strings.TrimSpace(f.Target))
+	asset := f.AffectedAsset
+	if asset == "" {
+		asset = f.Target
+	}
+	return strings.ToLower(strings.TrimSpace(f.Title)) + "|" +
+		strings.ToLower(strings.TrimSpace(asset))
 }
 
 // DeduplicateFindings merges findings with the same fingerprint. The first
@@ -32,6 +36,16 @@ func DeduplicateFindings(in []models.Finding) []models.Finding {
 		if f.AffectedAsset == "" {
 			f.AffectedAsset = f.Target
 		}
+		if f.AssetType == "" {
+			if net.ParseIP(f.AffectedAsset) != nil {
+				f.AssetType = "ip"
+			} else {
+				f.AssetType = "domain"
+			}
+		}
+		if len(f.Sources) == 0 && f.Module != "" {
+			f.Sources = []string{f.Module}
+		}
 		key := FindingFingerprint(f)
 		pos, seen := index[key]
 		if !seen {
@@ -41,6 +55,19 @@ func DeduplicateFindings(in []models.Finding) []models.Finding {
 		}
 		cur := &out[pos]
 		cur.Occurrences += f.Occurrences
+		if f.Module != "" {
+			cur.Sources = appendUniqueStrings(cur.Sources, []string{f.Module})
+		}
+		cur.Sources = appendUniqueStrings(cur.Sources, f.Sources)
+		if (cur.AssetType == "" || cur.AssetType == "domain") && f.AssetType != "" && f.AssetType != "domain" {
+			cur.AssetType = f.AssetType
+		}
+		if cur.RecordType == "" {
+			cur.RecordType = f.RecordType
+		}
+		if classificationRank(f.Classification) > classificationRank(cur.Classification) {
+			cur.Classification = f.Classification
+		}
 		if models.SeverityRank(f.Severity) > models.SeverityRank(cur.Severity) {
 			cur.Severity = f.Severity
 		}
@@ -53,6 +80,21 @@ func DeduplicateFindings(in []models.Finding) []models.Finding {
 		cur.Tags = appendUniqueStrings(cur.Tags, f.Tags)
 	}
 	return out
+}
+
+func classificationRank(c models.Classification) int {
+	switch c {
+	case models.ClassificationSecurity:
+		return 4
+	case models.ClassificationRecommendation:
+		return 3
+	case models.ClassificationObservation:
+		return 2
+	case models.ClassificationInventory:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func confidenceRank(c models.Confidence) int {

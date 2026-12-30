@@ -57,3 +57,27 @@ func TestDNSSECInsecureDelegationIsLow(t *testing.T) {
 		t.Errorf("expected insecure delegation finding, got %+v", res.Findings)
 	}
 }
+
+func TestDNSSECUnsignedZoneIsRecommendation(t *testing.T) {
+	mock := &testutil.MockQuerier{}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, f := range res.Findings {
+		if f.Title != "DNSSEC signing not enabled (unsigned zone)" {
+			continue
+		}
+		if f.Severity != models.SeverityInfo {
+			t.Errorf("unsigned severity = %s, want info", f.Severity)
+		}
+		if f.EffectiveClassification() != models.ClassificationRecommendation {
+			t.Errorf("unsigned classification = %s, want recommendation", f.EffectiveClassification())
+		}
+		if f.AssetType != "domain" || f.AffectedAsset != "example.com" {
+			t.Errorf("asset = %q / %q", f.AffectedAsset, f.AssetType)
+		}
+		return
+	}
+	t.Fatalf("unsigned finding missing: %+v", res.Findings)
+}

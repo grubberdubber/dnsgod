@@ -141,8 +141,16 @@ func TestRunCollectsFindingsAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(res.Findings) != 2 {
-		t.Errorf("findings = %d, want 2", len(res.Findings))
+	if len(res.Findings) != 1 {
+		t.Errorf("findings = %d, want 1 (cross-module equivalent findings merge)", len(res.Findings))
+	} else {
+		f := res.Findings[0]
+		if f.Occurrences != 2 {
+			t.Errorf("occurrences = %d, want 2", f.Occurrences)
+		}
+		if len(f.Sources) != 2 {
+			t.Errorf("sources = %v, want 2 modules", f.Sources)
+		}
 	}
 	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "enum.failing") {
 		t.Errorf("errors = %v, want enum.failing failure", res.Errors)

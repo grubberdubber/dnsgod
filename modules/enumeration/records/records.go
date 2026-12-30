@@ -86,7 +86,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			"DNS "+tname+" records present",
 			fmt.Sprintf("%s returns %d %s record(s) for %s.", domain, len(ans), tname, domain)).
 			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
-			WithTag("records", strings.ToLower(tname))
+			WithTag("records", strings.ToLower(tname)).
+			WithClassification(models.ClassificationInventory).WithAssetType("domain").WithRecordType(tname)
 		for _, rr := range ans {
 			vals = append(vals, rr.String())
 			f = f.WithEvidence(utilities.Evidence(domain, tname, rr.String()))
@@ -99,7 +100,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			"No records returned for the configured record types",
 			fmt.Sprintf("None of the configured record types (%s) returned records for %s.", strings.Join(types, ", "), domain)).
 			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
-			WithTag("records"))
+			WithTag("records").
+			WithClassification(models.ClassificationInventory).WithAssetType("domain"))
 	}
 	if len(errorsByType) > 0 {
 		data["errors"] = errorsByType

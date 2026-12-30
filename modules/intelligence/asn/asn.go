@@ -5,6 +5,8 @@ package asn
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +63,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 
 	findings := []models.Finding{}
 	entries := []map[string]any{}
+	invalidEntries := []map[string]any{}
 	orgCache := map[string]string{}
 
 	for _, ip := range ips {
@@ -79,8 +82,11 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		if oerr != nil || len(txts) == 0 {
 			continue
 		}
-		asn, prefix, country, registry, date := parseOrigin(txts[0])
-		if asn == "" {
+		asn, prefix, country, registry, date, perr := parseOrigin(txts[0])
+		if perr != nil {
+			invalidEntries = append(invalidEntries, map[string]any{
+				"ip": ip, "query": originName, "raw": txts[0], "reason": perr.Error(),
+			})
 			continue
 		}
 		org := ""
@@ -107,10 +113,14 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			title,
 			fmt.Sprintf("IP %s belongs to AS%s (prefix %s, country %s, registry %s, allocated %s, org %s).", ip, asn, prefix, country, registry, date, org)).
 			WithEvidence(utilities.Evidence(originName, "TXT", txts[0])).
-			WithTag("asn", "intelligence"))
+			WithTag("asn", "intelligence").
+			WithAsset(ip).WithClassification(models.ClassificationInventory).WithAssetType("ip").WithRecordType("TXT"))
 	}
 
 	data := map[string]any{"ips": ips, "asn_map": entries}
+	if len(invalidEntries) > 0 {
+		data["invalid_entries"] = invalidEntries
+	}
 	return utilities.Result(m.Name(), target, started, findings, data), nil
 }
 
@@ -136,16 +146,25 @@ func reverseIPv4(ip string) string {
 	return parts[3] + "." + parts[2] + "." + parts[1] + "." + parts[0]
 }
 
-func parseOrigin(txt string) (asn, prefix, country, registry, date string) {
+// parseOrigin validates a Team Cymru bulk-origin TXT response. Invalid ASNs
+// (non-numeric or outside the 32-bit range 1..4294967295) or malformed prefixes
+// are rejected so corrupted replies never become confirmed intelligence.
+func parseOrigin(txt string) (asn, prefix, country, registry, date string, err error) {
 	parts := strings.Split(txt, "|")
-	if len(parts) > 0 {
-		fields := strings.Fields(parts[0])
-		if len(fields) > 0 {
-			asn = fields[0]
-		}
+	if len(parts) < 2 {
+		return "", "", "", "", "", fmt.Errorf("malformed origin response: expected at least 2 fields")
 	}
-	if len(parts) > 1 {
-		prefix = strings.TrimSpace(parts[1])
+	fields := strings.Fields(parts[0])
+	if len(fields) == 0 {
+		return "", "", "", "", "", fmt.Errorf("malformed origin response: missing ASN field")
+	}
+	asn = fields[0]
+	if !validASN(asn) {
+		return "", "", "", "", "", fmt.Errorf("invalid ASN %q: must be numeric in range 1..4294967295", asn)
+	}
+	prefix = strings.TrimSpace(parts[1])
+	if _, _, perr := net.ParseCIDR(prefix); perr != nil {
+		return "", "", "", "", "", fmt.Errorf("invalid prefix %q", prefix)
 	}
 	if len(parts) > 2 {
 		country = strings.TrimSpace(parts[2])
@@ -156,7 +175,20 @@ func parseOrigin(txt string) (asn, prefix, country, registry, date string) {
 	if len(parts) > 4 {
 		date = strings.TrimSpace(parts[4])
 	}
-	return
+	return asn, prefix, country, registry, date, nil
+}
+
+func validASN(s string) bool {
+	if s == "" || strings.TrimSpace(s) != s {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	return err == nil && n >= 1
 }
 
 func parseOrg(txt string) string {

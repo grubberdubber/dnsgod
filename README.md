@@ -9,7 +9,7 @@ framework DNS-first de enumeración, análisis de protocolo, evaluación de segu
 - **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`), logging estructurado (`zerolog`).
 - **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red.
 - **41 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
-- **Hallazgos con confianza y estado**: severidad, `confidence` (high/medium/low), `status` (verified/potential/observed/inconclusive), deduplicación con `occurrences` y evidencia combinada, y `remediation`.
+- **Hallazgos con activo, confianza y estado**: cada finding indica `affected_asset` (distinto del `target`), `asset_type`, `record_type`, `classification` (`security`, `recommendation`, `observation`, `inventory`), `confidence`, `status`, `sources` y `remediation`. La deduplicación es canónica entre módulos (mismo título normalizado y activo): suma `occurrences`, conserva todas las fuentes y evidencias y no oculta el origen.
 - **Módulos críticos**: delegación NS (lame/glue/seriales), CAA, RDAP del registrador (transfer lock/expiry), amplificación DNS y wildcard.
 - **Evidencia reproducible**: cada hallazgo incluye query, tipo, respuesta/detalle y timestamp; severidad, estado (`potential`/`verified`), CWE/CVE/RFC/ATT&CK y tags.
 - **Reporting**: terminal, JSON, JSONL, Markdown, HTML y SARIF 2.1 (para pipelines y visores de seguridad).
@@ -137,7 +137,7 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 
 Alias: `dnsgod s` = `scan`, `dnsgod mod` = `modules`, `dnsgod cats` = `categories`.
 La terminal colorea severidades (info dim, low cian, medium amarillo, high/critical rojo) y muestra duración, módulos completados, errores, resumen por severidad, verificación (`verified`/`potential`/`observed`/`inconclusive`) y totales (`unique findings`, `occurrences`, `unique assets`).
-Cada finding se imprime en una línea: `[SEVERIDAD] [ESTADO] módulo activo — título`. Los filtros `--display-severity`, `--max-console-findings` y `--group-by` solo afectan la terminal; `--min-severity` filtra el informe y `--fail-on` controla el código de salida.
+Cada finding se imprime en una línea: `[SEVERIDAD] [ESTADO] módulo | activo | título`, con metadatos de `asset_type`, `record`, confianza, occurrences y fuentes. La salida se separa en `SECURITY FINDINGS`, `RECOMMENDATIONS` y `OBSERVATIONS & INVENTORY`; los errores de proveedores van aparte como `Execution warnings`. Los filtros `--display-severity`, `--max-console-findings` y `--group-by` solo afectan la terminal; `--min-severity` filtra el informe y `--fail-on` controla el código de salida.
 Los códigos de salida son: `0` OK, `1` error, `2` umbral `--fail-on` alcanzado.
 
 ### API HTTP

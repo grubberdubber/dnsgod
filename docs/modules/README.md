@@ -4,6 +4,8 @@ Todos los módulos implementan `core.Module` y validan el target mediante `inter
 
 ## Resumen
 
+Semántica común de hallazgos: cada finding expone `affected_asset` (puede ser un subdominio, IP, NS, servicio o el propio dominio), `asset_type`, `record_type` cuando aplica, `classification` (`security`, `recommendation`, `observation`, `inventory`), `confidence`, `status`, `sources` y `occurrences`. Hallazgos equivalentes de módulos distintos se consolidan por título normalizado + activo. Recomendaciones de hardening (por ejemplo locks de registrador, MTA-STS o zona sin firmar) se clasifican como `recommendation`; el inventario DNS (registros, ASN, infraestructura) es `inventory`/`observation` y no una vulnerabilidad.
+
 | Módulo | Categoría | Tier | Modo | Descripción |
 | --- | --- | --- | --- | --- |
 | `enumeration.passive` | enumeration | passive | assessment | Subdominios vía Certificate Transparency (`crt.sh`). |

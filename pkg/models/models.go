@@ -64,6 +64,29 @@ func ParseSeverity(s string) (Severity, bool) {
 	return "", false
 }
 
+// Classification separates security findings from recommendations,
+// informational observations and asset inventory.
+type Classification string
+
+const (
+	ClassificationSecurity       Classification = "security"
+	ClassificationRecommendation Classification = "recommendation"
+	ClassificationObservation    Classification = "observation"
+	ClassificationInventory      Classification = "inventory"
+)
+
+// EffectiveClassification returns the explicit classification or a default
+// derived from severity: info findings are observations, the rest security.
+func (f Finding) EffectiveClassification() Classification {
+	if f.Classification != "" {
+		return f.Classification
+	}
+	if f.Severity == SeverityInfo {
+		return ClassificationObservation
+	}
+	return ClassificationSecurity
+}
+
 // Confidence expresses how certain DNSGod is about a finding.
 type Confidence string
 
@@ -151,23 +174,27 @@ type Evidence struct {
 
 // Finding is a single security-relevant observation.
 type Finding struct {
-	ID            string     `json:"id"`
-	Title         string     `json:"title"`
-	Module        string     `json:"module"`
-	Category      Category   `json:"category"`
-	Severity      Severity   `json:"severity"`
-	Description   string     `json:"description"`
-	Target        string     `json:"target"`
-	AffectedAsset string     `json:"affected_asset,omitempty"`
-	Confidence    Confidence `json:"confidence,omitempty"`
-	Occurrences   int        `json:"occurrences,omitempty"`
-	Remediation   string     `json:"remediation,omitempty"`
-	Status        string     `json:"status,omitempty"`
-	Evidence      []Evidence `json:"evidence,omitempty"`
-	References    []string   `json:"references,omitempty"`
-	Reproduction  string     `json:"reproduction,omitempty"`
-	Tags          []string   `json:"tags,omitempty"`
-	Timestamp     time.Time  `json:"timestamp"`
+	ID             string         `json:"id"`
+	Title          string         `json:"title"`
+	Module         string         `json:"module"`
+	Category       Category       `json:"category"`
+	Severity       Severity       `json:"severity"`
+	Description    string         `json:"description"`
+	Target         string         `json:"target"`
+	AffectedAsset  string         `json:"affected_asset,omitempty"`
+	AssetType      string         `json:"asset_type,omitempty"`
+	RecordType     string         `json:"record_type,omitempty"`
+	Classification Classification `json:"classification,omitempty"`
+	Sources        []string       `json:"sources,omitempty"`
+	Confidence     Confidence     `json:"confidence,omitempty"`
+	Occurrences    int            `json:"occurrences,omitempty"`
+	Remediation    string         `json:"remediation,omitempty"`
+	Status         string         `json:"status,omitempty"`
+	Evidence       []Evidence     `json:"evidence,omitempty"`
+	References     []string       `json:"references,omitempty"`
+	Reproduction   string         `json:"reproduction,omitempty"`
+	Tags           []string       `json:"tags,omitempty"`
+	Timestamp      time.Time      `json:"timestamp"`
 }
 
 // NewFinding builds a finding with a deterministic slug identifier.
@@ -222,6 +249,26 @@ func (f Finding) WithConfidence(c Confidence) Finding {
 // WithAsset sets the affected asset (defaults to Target when omitted).
 func (f Finding) WithAsset(asset string) Finding {
 	f.AffectedAsset = asset
+	return f
+}
+
+// WithClassification sets the result classification (security, recommendation,
+// observation or inventory).
+func (f Finding) WithClassification(c Classification) Finding {
+	f.Classification = c
+	return f
+}
+
+// WithAssetType sets the affected asset type (domain, subdomain, ip,
+// nameserver, mail, service, infrastructure, registrar, record).
+func (f Finding) WithAssetType(t string) Finding {
+	f.AssetType = t
+	return f
+}
+
+// WithRecordType sets the DNS record type related to the finding, when any.
+func (f Finding) WithRecordType(t string) Finding {
+	f.RecordType = t
 	return f
 }
 

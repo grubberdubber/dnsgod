@@ -100,8 +100,10 @@ func TestRegistrarExpiringUnlocked(t *testing.T) {
 	if f := hasFinding(res, "expires within 30 days", models.SeverityCritical); f == nil {
 		t.Errorf("expected critical expiry finding, got %+v", res.Findings)
 	}
-	if f := hasFinding(res, "transfer lock is not set", models.SeverityHigh); f == nil {
-		t.Errorf("expected high transfer lock finding, got %+v", res.Findings)
+	if f := hasFinding(res, "transfer lock is not set", models.SeverityLow); f == nil {
+		t.Errorf("expected low transfer lock recommendation, got %+v", res.Findings)
+	} else if f.EffectiveClassification() != models.ClassificationRecommendation {
+		t.Errorf("transfer lock classification = %s, want recommendation", f.EffectiveClassification())
 	}
 	if f := hasFinding(res, "pending or redemption", models.SeverityCritical); f == nil {
 		t.Errorf("expected critical pending status finding, got %+v", res.Findings)

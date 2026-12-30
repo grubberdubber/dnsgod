@@ -127,11 +127,12 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	}
 	if v4count >= 2 && len(subnets) == 1 {
 		for sn := range subnets {
-			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 				"All nameservers share a single IPv4 /24",
 				fmt.Sprintf("Every IPv4 nameserver address is inside %s/24. One routing or network incident can take down the whole delegation.", sn)).
 				WithEvidence(utilities.Evidence(domain, "A", nsIPs)).
-				WithReference("RFC 2182").WithTag("delegation", "redundancy"))
+				WithReference("RFC 2182").WithTag("delegation", "redundancy").
+				WithClassification(models.ClassificationRecommendation).WithAssetType("infrastructure"))
 		}
 	}
 

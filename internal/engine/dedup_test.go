@@ -54,3 +54,26 @@ func TestDeduplicateFindingsPreservesDistinctTargets(t *testing.T) {
 		t.Fatalf("deduped len = %d, want 2", len(out))
 	}
 }
+
+func TestDeduplicateFindingsMergesAcrossModules(t *testing.T) {
+	a := models.NewFinding("assessment.mail", models.CategoryAssessment, models.SeverityMedium, "example.com",
+		"SPF record missing", "from mail").WithAsset("example.com")
+	b := models.NewFinding("enumeration.active", models.CategoryEnumeration, models.SeverityMedium, "example.com",
+		"spf record missing ", "from active").WithAsset("example.com")
+	out := DeduplicateFindings([]models.Finding{a, b})
+	if len(out) != 1 {
+		t.Fatalf("deduped len = %d, want 1: %+v", len(out), out)
+	}
+	if out[0].Occurrences != 2 {
+		t.Errorf("occurrences = %d, want 2", out[0].Occurrences)
+	}
+	if len(out[0].Sources) != 2 || out[0].Sources[0] != "assessment.mail" || out[0].Sources[1] != "enumeration.active" {
+		t.Errorf("sources = %v, want both modules", out[0].Sources)
+	}
+	if out[0].AffectedAsset != "example.com" || out[0].AssetType != "domain" {
+		t.Errorf("asset fields = %q / %q", out[0].AffectedAsset, out[0].AssetType)
+	}
+	if out[0].EffectiveClassification() != models.ClassificationSecurity {
+		t.Errorf("classification = %s, want security", out[0].EffectiveClassification())
+	}
+}

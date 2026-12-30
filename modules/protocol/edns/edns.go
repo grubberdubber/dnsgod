@@ -86,7 +86,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				"EDNS version 1 rejected with BADVERS",
 				"The resolver correctly reports BADVERS for an unsupported EDNS version (RFC 6891).").
 				WithEvidence(utilities.Evidence(domain, "A+EDNS1", dns.RcodeToString[resp.Rcode])).
-				WithTag("protocol", "edns"))
+				WithTag("protocol", "edns").
+				WithClassification(models.ClassificationObservation).WithAssetType("infrastructure").WithRecordType("OPT"))
 		}
 	}
 

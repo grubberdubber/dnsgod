@@ -193,11 +193,12 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	// Transfer and delete locks.
 	transferLocked := statusSet["clienttransferprohibited"] || statusSet["transferprohibited"] || statusSet["servertransferprohibited"]
 	if !transferLocked {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"Domain transfer lock is not set (clientTransferProhibited missing)",
 			fmt.Sprintf("RDAP status for %s does not include clientTransferProhibited. With registrar credentials an attacker can transfer the domain to another registrar.", domain)).
 			WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
-			WithReference("CWE-300").WithTag("registrar", "hijack", "transfer"))
+			WithReference("CWE-300").WithTag("registrar", "hijack", "transfer").
+			WithClassification(models.ClassificationRecommendation).WithAssetType("registrar").WithRemediation("Enable clientTransferProhibited at the registrar to harden against unauthorized transfers."))
 	} else {
 		data["transfer_locked"] = true
 	}
@@ -207,7 +208,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			"Domain delete lock is not set (clientDeleteProhibited missing)",
 			fmt.Sprintf("RDAP status for %s does not include clientDeleteProhibited. Enabling it prevents accidental deletion of the registration.", domain)).
 			WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
-			WithReference("CWE-300").WithTag("registrar", "delete"))
+			WithReference("CWE-300").WithTag("registrar", "delete").
+			WithClassification(models.ClassificationRecommendation).WithAssetType("registrar").WithRemediation("Enable clientDeleteProhibited at the registrar to prevent accidental or malicious deletion."))
 	}
 
 	// Nameservers.

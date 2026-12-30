@@ -86,6 +86,21 @@ func TestEDNSCookiesVersionAndECS(t *testing.T) {
 	if got, _ := res.Data["edns1_rcode"].(string); got != "BADVERS" {
 		t.Errorf("edns1_rcode = %v, want BADVERS", res.Data["edns1_rcode"])
 	}
+	found := false
+	for _, f := range res.Findings {
+		if f.Title == "EDNS version 1 rejected with BADVERS" {
+			found = true
+			if f.Severity != models.SeverityInfo {
+				t.Errorf("BADVERS severity = %s, want info", f.Severity)
+			}
+			if f.EffectiveClassification() != models.ClassificationObservation {
+				t.Errorf("BADVERS classification = %s, want observation", f.EffectiveClassification())
+			}
+		}
+	}
+	if !found {
+		t.Errorf("BADVERS observation missing: %+v", res.Findings)
+	}
 	if ok, _ := res.Data["dns_cookie"].(bool); !ok {
 		t.Errorf("dns_cookie = %v, want true", res.Data["dns_cookie"])
 	}

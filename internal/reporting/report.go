@@ -314,9 +314,9 @@ func renderFindingLine(b *strings.Builder, f models.Finding, color bool, indent 
 	sev := fmt.Sprintf("[%s]", strings.ToUpper(string(f.Severity)))
 	status := strings.ToUpper(f.Status)
 	if status == "" {
-		status = "UNCLASSIFIED"
+		status = "UNSPECIFIED"
 	}
-	fmt.Fprintf(b, "%s%s [%s] %s %s \u2014 %s\n",
+	fmt.Fprintf(b, "%s%s [%s] %s | %s | %s\n",
 		indent,
 		paint(sev, severityColor(f.Severity), color),
 		status,
@@ -324,12 +324,21 @@ func renderFindingLine(b *strings.Builder, f models.Finding, color bool, indent 
 		sanitizeInline(findingAsset(f)),
 		sanitizeInline(f.Title),
 	)
-	meta := make([]string, 0, 2)
+	meta := make([]string, 0, 6)
+	if f.AssetType != "" {
+		meta = append(meta, "asset_type: "+sanitizeInline(f.AssetType))
+	}
+	if f.RecordType != "" {
+		meta = append(meta, "record: "+sanitizeInline(f.RecordType))
+	}
 	if f.Confidence != "" {
 		meta = append(meta, "confidence: "+string(f.Confidence))
 	}
 	if f.Occurrences > 1 {
 		meta = append(meta, fmt.Sprintf("occurrences: %d", f.Occurrences))
+	}
+	if len(f.Sources) > 1 {
+		meta = append(meta, "sources: "+sanitizeInline(strings.Join(f.Sources, ", ")))
 	}
 	if len(meta) > 0 {
 		fmt.Fprintf(b, "%s  %s\n", indent, paint(strings.Join(meta, " \u00b7 "), ansiDim, color))
@@ -398,20 +407,51 @@ func renderTerminal(r Report, opts RenderOptions) string {
 			b.WriteString("  No findings.\n")
 		}
 		limit := opts.MaxFindings
+		visible := shown
+		hidden := 0
 		if limit > 0 && len(shown) > limit {
-			for _, f := range shown[:limit] {
+			visible = shown[:limit]
+			hidden = len(shown) - limit
+		}
+		if opts.Quiet {
+			for _, f := range visible {
 				renderFindingLine(&b, f, color, "  ", opts.ShowEvidence)
 			}
-			fmt.Fprintf(&b, "  %s\n", paint(fmt.Sprintf("... %d more findings not shown on console (report keeps all %d)", len(shown)-limit, len(r.Findings)), ansiDim, color))
 		} else {
-			for _, f := range shown {
-				renderFindingLine(&b, f, color, "  ", opts.ShowEvidence)
+			sections := []struct {
+				title string
+				match func(models.Classification) bool
+			}{
+				{"SECURITY FINDINGS", func(c models.Classification) bool { return c == models.ClassificationSecurity }},
+				{"RECOMMENDATIONS", func(c models.Classification) bool { return c == models.ClassificationRecommendation }},
+				{"OBSERVATIONS & INVENTORY", func(c models.Classification) bool {
+					return c == models.ClassificationObservation || c == models.ClassificationInventory
+				}},
 			}
+			for _, sec := range sections {
+				var list []models.Finding
+				for _, f := range visible {
+					if sec.match(f.EffectiveClassification()) {
+						list = append(list, f)
+					}
+				}
+				if len(list) == 0 {
+					continue
+				}
+				fmt.Fprintf(&b, "%s\n", paint(fmt.Sprintf("%s (%d)", sec.title, len(list)), ansiBold, color))
+				for _, f := range list {
+					renderFindingLine(&b, f, color, "  ", opts.ShowEvidence)
+				}
+				b.WriteString("\n")
+			}
+		}
+		if hidden > 0 {
+			fmt.Fprintf(&b, "  %s\n", paint(fmt.Sprintf("... %d more findings not shown on console (report keeps all %d)", hidden, len(r.Findings)), ansiDim, color))
 		}
 	}
 
 	if len(r.Errors) > 0 {
-		b.WriteString("\nModule errors:\n")
+		b.WriteString("\nExecution warnings:\n")
 		for _, e := range r.Errors {
 			fmt.Fprintf(&b, "  - %s\n", paint(sanitizeInline(e), ansiRed, color))
 		}
@@ -429,6 +469,20 @@ func renderTerminal(r Report, opts RenderOptions) string {
 			summary = strings.Join(parts, " \u00b7 ")
 		}
 		fmt.Fprintf(&b, "\nSummary: %s\n", summary)
+		sec := 0
+		rec := 0
+		obs := 0
+		for _, f := range r.Findings {
+			switch f.EffectiveClassification() {
+			case models.ClassificationSecurity:
+				sec++
+			case models.ClassificationRecommendation:
+				rec++
+			default:
+				obs++
+			}
+		}
+		fmt.Fprintf(&b, "Breakdown: security %d \u00b7 recommendations %d \u00b7 observations/inventory %d\n", sec, rec, obs)
 		if len(r.Summary.ByStatus) > 0 {
 			vparts := make([]string, 0, 4)
 			for _, st := range []string{"verified", "potential", "observed", "inconclusive"} {
@@ -497,6 +551,9 @@ type terminalGroup struct {
 	status      string
 	assets      []string
 	seenAsset   map[string]bool
+	sources     []string
+	assetTypes  []string
+	recordTypes []string
 	occurrences int
 	evidence    string
 }
@@ -529,6 +586,17 @@ func renderGroupedByType(b *strings.Builder, findings []models.Finding, opts Ren
 			occ = 1
 		}
 		g.occurrences += occ
+		for _, src := range f.Sources {
+			if src != "" && !containsString(g.sources, src) {
+				g.sources = append(g.sources, src)
+			}
+		}
+		if f.AssetType != "" && !containsString(g.assetTypes, f.AssetType) {
+			g.assetTypes = append(g.assetTypes, f.AssetType)
+		}
+		if f.RecordType != "" && !containsString(g.recordTypes, f.RecordType) {
+			g.recordTypes = append(g.recordTypes, f.RecordType)
+		}
 		asset := findingAsset(f)
 		if !g.seenAsset[asset] {
 			g.seenAsset[asset] = true
@@ -554,12 +622,22 @@ func renderGroupedByType(b *strings.Builder, findings []models.Finding, opts Ren
 		g := groups[k]
 		status := strings.ToUpper(g.status)
 		if status == "" {
-			status = "UNCLASSIFIED"
+			status = "UNSPECIFIED"
 		}
 		fmt.Fprintf(b, "  %s [%s] %s \u2014 %s\n",
 			paint(fmt.Sprintf("[%s]", strings.ToUpper(string(g.severity))), severityColor(g.severity), color),
 			status, sanitizeInline(g.module), sanitizeInline(g.title))
-		fmt.Fprintf(b, "    %s\n", paint(fmt.Sprintf("Affected assets: %d \u00b7 occurrences: %d", len(g.assets), g.occurrences), ansiDim, color))
+		extraMeta := fmt.Sprintf("Affected assets: %d \u00b7 occurrences: %d", len(g.assets), g.occurrences)
+		if len(g.assetTypes) > 0 {
+			extraMeta += " \u00b7 asset_type: " + strings.Join(g.assetTypes, ", ")
+		}
+		if len(g.recordTypes) > 0 {
+			extraMeta += " \u00b7 record: " + strings.Join(g.recordTypes, ", ")
+		}
+		if len(g.sources) > 1 {
+			extraMeta += " \u00b7 sources: " + strings.Join(g.sources, ", ")
+		}
+		fmt.Fprintf(b, "    %s\n", paint(extraMeta, ansiDim, color))
 		if len(g.assets) > 0 {
 			ex := g.assets
 			extra := 0
@@ -878,4 +956,13 @@ func renderHTML(r Report) ([]byte, error) {
 		return nil, fmt.Errorf("reporting: render html: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+func containsString(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
 }
