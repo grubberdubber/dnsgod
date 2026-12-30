@@ -14,6 +14,7 @@ Todos los módulos implementan `core.Module` y validan el target mediante `inter
 | `enumeration.srv` | enumeration | deep | assessment | Descubrimiento de servicios SRV comunes (`_sip._tcp`, `_imap._tcp`, `_kerberos._udp`, …) y comprobación de targets colgantes. |
 | `enumeration.nsec3` | enumeration | deep | assessment | Enumeración de hashes NSEC3 a partir de wordlist (SHA-1, RFC 5155) y detección de opt-out. |
 | `enumeration.hygiene` | enumeration | deep | assessment | Higiene de nameservers: recursión abierta, versión CHAOS, wildcard/hijack NXDOMAIN, consistencia de respuestas y DNSSEC. |
+| `enumeration.wildcard` | enumeration | active | assessment | Detección de wildcard DNS con etiquetas aleatorias y comprobación de IPs privadas/especiales en el catch-all. |
 | `protocol.dns` | protocol | active | assessment | UDP/TCP, EDNS0, truncación (TC) y divulgación por clase CHAOS. |
 | `protocol.edns` | protocol | active | assessment | Tamaño UDP EDNS0, versión EDNS (BADVERS), DNS Cookies (RFC 7873) y EDNS Client Subnet (RFC 7871). |
 | `protocol.dnssec` | protocol | active | assessment | DNSKEY/DS/RRSIG, algoritmos débiles, firmas expiradas/prematuras, NSEC walking. |
@@ -21,6 +22,10 @@ Todos los módulos implementan `core.Module` y validan el target mediante `inter
 | `protocol.dot` | protocol | active | assessment | Sondeo DoT en 853 de los NS del target, certificado y respuesta. |
 | `protocol.doq` | protocol | active | assessment | Sondeo DoQ (QUIC, ALPN `doq`, mensajes con prefijo de longitud). |
 | `assessment.zone_transfer` | assessment | active | assessment | AXFR contra cada NS autoritativo; reporta transferencias abiertas (`verified`). |
+| `assessment.delegation` | assessment | active | assessment | Integridad de delegación: redundancia de NS, glue, lame delegation, SOA MNAME y seriales desincronizados. |
+| `assessment.caa` | assessment | active | assessment | Política CAA (RFC 8659): ausencia, emisión no restringida, tag crítico desconocido e `iodef`. |
+| `assessment.registrar` | assessment | active | assessment | Postura de registro vía RDAP: bloqueo de transferencia/borrado, expiración, estados pendientes, registrador y DNSSEC. |
+| `assessment.amplification` | assessment | active | assessment | Exposición a amplificación DNS: ratio de tamaño de respuesta en ANY/TXT/DNSSEC contra los NS. |
 | `assessment.cache_security` | assessment | active | assessment | Exposición de recursión (RA), CHAOS `version.bind` en resolvers/NS. |
 | `assessment.rebinding` | assessment | active | assessment | TTL muy bajo, múltiples A, IPs privadas/especiales y wildcard. |
 | `assessment.spoofing` | assessment | active | assessment | Preservación de 0x20, consistencia entre resolvers y registros additional fuera de bailiwick. |
@@ -91,6 +96,14 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 - **Estado**: vacío (observación directa), `potential` (takeover/dangling pendiente de verificación), `verified` (comprobado: AXFR abierto, respuesta falsificada aceptada).
 - **Evidencia**: `query`, `type`, `response`, `detail`, `observed_at` (UTC).
 - **Referencias**: CWE, RFC, ATT&CK y notas OWASP cuando aplica.
+
+### Módulos críticos (delegación, registro, amplificación, wildcard)
+
+- **`enumeration.wildcard`** — Envía etiquetas aleatorias `dnsgod-wc-<hex>.<dominio>` (A/AAAA/CNAME; `--extra probes=N`, 1–10, default 3). Hallazgos: medium `Wildcard DNS response detected` (enmascara enumeración y takeovers), high `Wildcard resolves to private or special IP addresses` (riesgo SSRF/rebinding). Sin wildcard emite info. Salida: `wildcard`, `probes`, `probes_sent`, `probes_matched`, `answers`, `wildcard_ips`, `cnames`.
+- **`assessment.delegation`** — Consulta NS y resuelve cada host; comprueba NS único, host sin A/AAAA, glue ausente para NS in-bailiwick, todos los NS en un solo /24 IPv4, SOA MNAME fuera del conjunto NS, ausencia de SOA y, si el resolver soporta exchange directo y la IP está en scope (`--cidr`), sonda SOA `RD=0` contra cada NS para detectar lame delegation y seriales SOA distintos. Salida: `nameservers`, `ns_ips`, `soa`, `probes`, `serials`, `exchanges_done`.
+- **`assessment.caa`** — Consulta CAA del apex. Hallazgos: low `CAA record missing`, medium `CAA policy does not restrict certificate issuance` (sin `issue`/`issuewild`), medium `CAA record sets the critical flag on an unknown tag`, low `CAA has no iodef reporting address`, info cuando `issue ";"` o `issuewild ";"` prohíben emisión. Salida: `caa`, `count`, `issuers`, `has_issue`, `has_issuewild`, `has_iodef`, `issue_values`, `issuewild_values`.
+- **`assessment.registrar`** — Consulta RDAP (`--extra rdap_base=...`, default `https://rdap.org/domain/`; o `--extra rdap_url=<url completa>` para registros/entornos locales). Hallazgos: critical `Domain registration has expired`, critical `Domain expires within 30 days`, high `Domain expires within 90 days`, critical por estado `pending transfer`/`pending delete`/`redemption period`, high `Domain transfer lock is not set (clientTransferProhibited missing)`, low `Domain delete lock is not set (clientDeleteProhibited missing)`. Salida: `rdap_url`, `registrar`, `statuses`, `events`, `expiration`, `days_left`, `nameservers`, `dnssec_signed`.
+- **`assessment.amplification`** — Sonda directamente los NS del dominio (solo IPs en scope vía `--cidr`; requiere resolver con exchange directo). Mide bytes de petición y respuesta para ANY (`RD=0`), TXT (`RD=0`) y A con DO=1. ANY con registros que no son HINFO (RFC 8482) o factor ≥10 → high/medium; TXT factor ≥10 → high, ≥3 → medium; DNSSEC con RRSIG y factor ≥10 → medium. Salida: `servers`, `results` (`server`, `any_records`, `any_factor`, `txt_factor`, `dnssec_rrsigs`, `dnssec_factor`, `rcode`, `error`), `skipped` si no hay IPs en scope.
 
 ## Notas de diseño
 

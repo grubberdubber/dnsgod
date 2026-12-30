@@ -66,8 +66,8 @@ var Presets = map[string]Preset{
 	},
 	"takeover": {
 		Name:        "takeover",
-		Modules:     []string{"assessment.takeover", "enumeration.active", "enumeration.passive", "enumeration.permutation"},
-		Description: "Dangling CNAME/NS takeover checks plus enumeration sources.",
+		Modules:     []string{"assessment.takeover", "enumeration.active", "enumeration.passive", "enumeration.permutation", "enumeration.wildcard"},
+		Description: "Dangling CNAME/NS takeover checks plus enumeration sources and wildcard detection.",
 	},
 	"zone": {
 		Name:        "zone",
@@ -81,8 +81,23 @@ var Presets = map[string]Preset{
 	},
 	"enum": {
 		Name:        "enum",
-		Modules:     []string{"enumeration.active", "enumeration.srv", "enumeration.reverse", "enumeration.permutation", "enumeration.bruteforce"},
-		Description: "Active enumeration, SRV services, reverse PTR, permutations and brute force.",
+		Modules:     []string{"enumeration.active", "enumeration.srv", "enumeration.reverse", "enumeration.permutation", "enumeration.bruteforce", "enumeration.wildcard"},
+		Description: "Active enumeration, SRV services, reverse PTR, permutations, brute force and wildcard detection.",
+	},
+	"hijack": {
+		Name:        "hijack",
+		Modules:     []string{"assessment.registrar", "assessment.delegation", "assessment.caa", "assessment.takeover", "assessment.spoofing"},
+		Description: "Domain hijacking exposure: RDAP transfer/delete locks and expiry, NS delegation integrity, dangling CNAMEs/NS, CAA policy and spoofing preconditions.",
+	},
+	"amplification": {
+		Name:        "amplification",
+		Modules:     []string{"assessment.amplification", "assessment.cache_security", "assessment.spoofing", "protocol.edns"},
+		Description: "DNS amplification and resolver abuse exposure: ANY/TXT/DNSSEC response-size ratios, recursion, spoofing preconditions and EDNS behaviour.",
+	},
+	"cert": {
+		Name:        "cert",
+		Modules:     []string{"assessment.caa", "assessment.dane"},
+		Description: "Certificate issuance controls: CAA policy and TLSA/DANE records.",
 	},
 	"protocol": {
 		Name:        "protocol",

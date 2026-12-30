@@ -6,10 +6,14 @@ import (
 
 	"github.com/grubberdubber/dnsgod/internal/core"
 
+	assessAmplification "github.com/grubberdubber/dnsgod/modules/assessment/amplification"
+	assessCAA "github.com/grubberdubber/dnsgod/modules/assessment/caa"
 	assessCache "github.com/grubberdubber/dnsgod/modules/assessment/cache_security"
 	assessDANE "github.com/grubberdubber/dnsgod/modules/assessment/dane"
+	assessDelegation "github.com/grubberdubber/dnsgod/modules/assessment/delegation"
 	assessMail "github.com/grubberdubber/dnsgod/modules/assessment/mail"
 	assessRebinding "github.com/grubberdubber/dnsgod/modules/assessment/rebinding"
+	assessRegistrar "github.com/grubberdubber/dnsgod/modules/assessment/registrar"
 	assessSpoofing "github.com/grubberdubber/dnsgod/modules/assessment/spoofing"
 	assessTakeover "github.com/grubberdubber/dnsgod/modules/assessment/takeover"
 	assessZoneTransfer "github.com/grubberdubber/dnsgod/modules/assessment/zone_transfer"
@@ -25,6 +29,7 @@ import (
 	enumPermutation "github.com/grubberdubber/dnsgod/modules/enumeration/permutation"
 	enumReverse "github.com/grubberdubber/dnsgod/modules/enumeration/reverse"
 	enumSRV "github.com/grubberdubber/dnsgod/modules/enumeration/srv"
+	enumWildcard "github.com/grubberdubber/dnsgod/modules/enumeration/wildcard"
 	intelASN "github.com/grubberdubber/dnsgod/modules/intelligence/asn"
 	intelCertificates "github.com/grubberdubber/dnsgod/modules/intelligence/certificates"
 	intelCloud "github.com/grubberdubber/dnsgod/modules/intelligence/cloud"
@@ -49,6 +54,7 @@ func New() (*core.Registry, error) {
 		enumPermutation.New(),
 		enumReverse.New(),
 		enumSRV.New(),
+		enumWildcard.New(),
 		protoDNS.New(),
 		protoDNSSEC.New(),
 		protoDoH.New(),
@@ -56,10 +62,14 @@ func New() (*core.Registry, error) {
 		protoDoQ.New(),
 		protoEDNS.New(),
 		assessZoneTransfer.New(),
+		assessAmplification.New(),
+		assessCAA.New(),
 		assessCache.New(),
 		assessDANE.New(),
+		assessDelegation.New(),
 		assessMail.New(),
 		assessRebinding.New(),
+		assessRegistrar.New(),
 		assessSpoofing.New(),
 		assessTakeover.New(),
 		attackMITM.New(),

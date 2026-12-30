@@ -1,0 +1,137 @@
+package registrar
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/grubberdubber/dnsgod/internal/core"
+	"github.com/grubberdubber/dnsgod/internal/resolver/testutil"
+	"github.com/grubberdubber/dnsgod/internal/scope"
+	"github.com/grubberdubber/dnsgod/pkg/models"
+)
+
+func testCtx(t *testing.T) context.Context {
+	t.Helper()
+	g, err := scope.New([]string{"example.com"}, nil, false)
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	return core.WithDeps(context.Background(), core.Deps{Resolver: &testutil.MockQuerier{}, Guard: g, Log: zerolog.Nop()})
+}
+
+func hasFinding(rs models.Result, sub string, sev models.Severity) *models.Finding {
+	for i := range rs.Findings {
+		if strings.Contains(rs.Findings[i].Title, sub) && rs.Findings[i].Severity == sev {
+			return &rs.Findings[i]
+		}
+	}
+	return nil
+}
+
+func rdapBody(statuses []string, expiry time.Time) string {
+	exp := expiry.UTC().Format(time.RFC3339)
+	return fmt.Sprintf(`{
+  "ldhName": "example.com",
+  "status": [%s],
+  "events": [
+    {"eventAction": "registration", "eventDate": "2010-01-01T00:00:00Z"},
+    {"eventAction": "expiration", "eventDate": %q}
+  ],
+  "entities": [
+    {"roles": ["registrar"], "vcardArray": ["vcard", [["fn", {}, "text", "Example Registrar Inc."]]]}
+  ],
+  "nameservers": [{"ldhName": "ns1.example.com"}],
+  "secureDNS": {"delegationSigned": true}
+}`, quoteList(statuses), exp)
+}
+
+func quoteList(items []string) string {
+	quoted := make([]string, 0, len(items))
+	for _, s := range items {
+		quoted = append(quoted, fmt.Sprintf("%q", s))
+	}
+	return strings.Join(quoted, ",")
+}
+
+func TestRegistrarLockedHealthy(t *testing.T) {
+	expiry := time.Now().UTC().AddDate(0, 0, 200)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rdap+json")
+		fmt.Fprint(w, rdapBody([]string{"clientTransferProhibited", "clientDeleteProhibited"}, expiry))
+	}))
+	defer srv.Close()
+
+	opts := models.Options{Extra: map[string]string{"rdap_url": srv.URL + "/domain/example.com"}}
+	res, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Errorf("expected no findings for locked, long-lived domain, got %+v", res.Findings)
+	}
+	if res.Data["registrar"] != "Example Registrar Inc." {
+		t.Errorf("registrar = %v", res.Data["registrar"])
+	}
+	ns, _ := res.Data["nameservers"].([]string)
+	if len(ns) != 1 || ns[0] != "ns1.example.com" {
+		t.Errorf("nameservers = %v", res.Data["nameservers"])
+	}
+}
+
+func TestRegistrarExpiringUnlocked(t *testing.T) {
+	expiry := time.Now().UTC().Add(10 * 24 * time.Hour)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, rdapBody([]string{"active", "pending transfer"}, expiry))
+	}))
+	defer srv.Close()
+
+	opts := models.Options{Extra: map[string]string{"rdap_url": srv.URL + "/domain/example.com"}}
+	res, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if f := hasFinding(res, "expires within 30 days", models.SeverityCritical); f == nil {
+		t.Errorf("expected critical expiry finding, got %+v", res.Findings)
+	}
+	if f := hasFinding(res, "transfer lock is not set", models.SeverityHigh); f == nil {
+		t.Errorf("expected high transfer lock finding, got %+v", res.Findings)
+	}
+	if f := hasFinding(res, "pending or redemption", models.SeverityCritical); f == nil {
+		t.Errorf("expected critical pending status finding, got %+v", res.Findings)
+	}
+	if f := hasFinding(res, "delete lock is not set", models.SeverityLow); f == nil {
+		t.Errorf("expected low delete lock finding, got %+v", res.Findings)
+	}
+}
+
+func TestRegistrarExpiredAndHTTPError(t *testing.T) {
+	expiry := time.Now().UTC().Add(-48 * time.Hour)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, rdapBody([]string{"clientTransferProhibited"}, expiry))
+	}))
+	defer srv.Close()
+	opts := models.Options{Extra: map[string]string{"rdap_url": srv.URL + "/domain/example.com"}}
+	res, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if f := hasFinding(res, "expired", models.SeverityCritical); f == nil {
+		t.Errorf("expected critical expired finding, got %+v", res.Findings)
+	}
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer bad.Close()
+	opts = models.Options{Extra: map[string]string{"rdap_url": bad.URL + "/domain/example.com"}}
+	if _, err := (&Module{}).Run(testCtx(t), models.Target{Domain: "example.com"}, opts); err == nil {
+		t.Error("expected error for HTTP 404")
+	}
+}

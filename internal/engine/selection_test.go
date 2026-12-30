@@ -185,6 +185,42 @@ func (severitiesModule) Run(_ context.Context, tgt models.Target, _ models.Optio
 	return models.Result{Module: "test.severities", Target: tgt, Findings: findings}, nil
 }
 
+func TestCriticalPresets(t *testing.T) {
+	reg, err := registry.New()
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	for _, name := range []string{"hijack", "amplification", "cert"} {
+		if _, ok := Presets[name]; !ok {
+			t.Errorf("preset %q missing", name)
+		}
+		mods, serr := SelectFiltered(reg, "active", Selection{Presets: []string{name}})
+		if serr != nil {
+			t.Errorf("preset %q: %v", name, serr)
+			continue
+		}
+		if len(mods) == 0 {
+			t.Errorf("preset %q selected no modules", name)
+		}
+	}
+	hijack, err := SelectFiltered(reg, "active", Selection{Presets: []string{"hijack"}})
+	if err != nil {
+		t.Fatalf("hijack preset: %v", err)
+	}
+	for _, want := range []string{"assessment.registrar", "assessment.delegation", "assessment.caa", "assessment.takeover"} {
+		if !hasModule(hijack, want) {
+			t.Errorf("hijack preset missing %s", want)
+		}
+	}
+	enum, err := SelectFiltered(reg, "active", Selection{Presets: []string{"enum"}})
+	if err != nil {
+		t.Fatalf("enum preset: %v", err)
+	}
+	if !hasModule(enum, "enumeration.wildcard") {
+		t.Error("enum preset missing enumeration.wildcard")
+	}
+}
+
 func TestMinSeverityFilter(t *testing.T) {
 	reg := core.NewRegistry()
 	if err := reg.Register(severitiesModule{}); err != nil {

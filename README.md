@@ -8,7 +8,8 @@ framework DNS-first de enumeración, análisis de protocolo, evaluación de segu
 
 - **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`), logging estructurado (`zerolog`).
 - **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red.
-- **29 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **34 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **Módulos críticos**: delegación NS (lame/glue/seriales), CAA, RDAP del registrador (transfer lock/expiry), amplificación DNS y wildcard.
 - **Evidencia reproducible**: cada hallazgo incluye query, tipo, respuesta/detalle y timestamp; severidad, estado (`potential`/`verified`), CWE/CVE/RFC/ATT&CK y tags.
 - **Reporting**: terminal, JSON, JSONL, Markdown, HTML y SARIF 2.1 (para pipelines y visores de seguridad).
 - **Perfiles**: `passive`, `active`, `deep`, `attack`, `custom`.
@@ -46,6 +47,8 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 ./bin/dnsgod scan -s example.com -C assessment      # solo evaluación
 ./bin/dnsgod scan -s example.com --preset mail      # SPF/DMARC/DKIM/MX/DANE/MTA-STS/TLS-RPT
 ./bin/dnsgod scan -s example.com --preset takeover  # dangling CNAME/NS
+./bin/dnsgod scan -s example.com --preset hijack    # RDAP locks/expiry, delegación, CAA, takeover
+./bin/dnsgod scan -s example.com --preset amplification # amplificación DNS y resolvers
 ./bin/dnsgod scan example.com -p active -s example.com --preset dnssec,hygiene
 
 # Elegir un solo módulo, o excluir módulos
@@ -94,7 +97,7 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 | | `--cidr` | CIDRs autorizados (para `enumeration.reverse`, ataques a resolvers en scope) |
 | | `--allow-private` | Permite IPs privadas/loopback en scope |
 | `-C` | `--category` | Solo módulos de la categoría: `enum`/`enumeration`, `protocol`/`proto`, `assessment`/`assess`, `attack`, `intelligence`/`intel`, `all` |
-| | `--preset` | Preset de debilidades: `mail`, `dnssec`, `takeover`, `zone`, `hygiene`, `enum`, `protocol`, `intel`, `attack` (ver `dnsgod presets`) |
+| | `--preset` | Preset de debilidades: `mail`, `dnssec`, `takeover`, `hijack`, `amplification`, `cert`, `zone`, `hygiene`, `enum`, `protocol`, `intel`, `attack` (ver `dnsgod presets`) |
 | `-m` | `--modules` | Módulos explícitos (uno solo o lista); se valida contra el perfil |
 | `-x` | `--exclude` | Módulos a excluir de la selección |
 | `-l` | `--list` | Lista los módulos que se ejecutarían y sale |
@@ -147,7 +150,7 @@ internal/
   scope/                    ScopeGuard (autorización obligatoria)
   plugins/                  (reservado para plugins externos JSON-RPC)
   reporting/                Render JSON/JSONL/MD/HTML/SARIF/terminal + Validate
-  registry/                 Registro de los 29 módulos built-in
+  registry/                 Registro de los 34 módulos built-in
   cli/                      Comandos Cobra
 modules/
   enumeration/{passive,active,bruteforce,permutation,reverse}/

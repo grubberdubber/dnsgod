@@ -149,7 +149,7 @@ func (f *scanFlags) bind(cmd *cobra.Command) {
 	fl.IntVarP(&f.depth, "depth", "d", 0, "analysis depth hint (e.g. NSEC walk limit)")
 	fl.StringVarP(&f.format, "format", "f", "terminal", "output format: terminal, json, jsonl, md, html, sarif")
 	fl.StringSliceVarP(&f.category, "category", "C", nil, "only run modules in these categories: enum, protocol, assessment, attack, intelligence, all")
-	fl.StringSliceVar(&f.preset, "preset", nil, "weakness preset(s): mail, dnssec, takeover, zone, hygiene, enum, protocol, intel, attack")
+	fl.StringSliceVar(&f.preset, "preset", nil, "weakness preset(s): mail, dnssec, takeover, hijack, amplification, cert, zone, hygiene, enum, protocol, intel, attack")
 	fl.StringSliceVarP(&f.modules, "modules", "m", nil, "explicit module names to run (single name or comma-separated)")
 	fl.StringSliceVarP(&f.exclude, "exclude", "x", nil, "module names to exclude from the scan")
 	fl.BoolVarP(&f.list, "list", "l", false, "list the modules that would run and exit")
@@ -376,7 +376,7 @@ Short flags (nmap-style):
   -p, --profile        passive | active | deep | attack | custom           (default active)
   -s, --scope          authorized domain(s)                                (required for active/deep/attack)
   -C, --category       enum | protocol | assessment | attack | intelligence | all
-      --preset         mail | dnssec | takeover | zone | hygiene | enum | protocol | intel | attack
+      --preset         mail | dnssec | takeover | hijack | amplification | cert | zone | hygiene | enum | protocol | intel | attack
   -m, --modules        explicit module name(s); a single name runs just that module
   -x, --exclude        module name(s) to skip
   -t, --timeout        per-query timeout: 5s, 500ms or plain seconds (5)
