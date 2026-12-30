@@ -9,6 +9,7 @@ import (
 	assessAmplification "github.com/grubberdubber/dnsgod/modules/assessment/amplification"
 	assessCAA "github.com/grubberdubber/dnsgod/modules/assessment/caa"
 	assessCache "github.com/grubberdubber/dnsgod/modules/assessment/cache_security"
+	assessCNAMEChain "github.com/grubberdubber/dnsgod/modules/assessment/cname_chain"
 	assessDANE "github.com/grubberdubber/dnsgod/modules/assessment/dane"
 	assessDelegation "github.com/grubberdubber/dnsgod/modules/assessment/delegation"
 	assessMail "github.com/grubberdubber/dnsgod/modules/assessment/mail"
@@ -28,6 +29,7 @@ import (
 	enumNSEC3 "github.com/grubberdubber/dnsgod/modules/enumeration/nsec3"
 	enumPassive "github.com/grubberdubber/dnsgod/modules/enumeration/passive"
 	enumPermutation "github.com/grubberdubber/dnsgod/modules/enumeration/permutation"
+	enumRecords "github.com/grubberdubber/dnsgod/modules/enumeration/records"
 	enumReverse "github.com/grubberdubber/dnsgod/modules/enumeration/reverse"
 	enumSRV "github.com/grubberdubber/dnsgod/modules/enumeration/srv"
 	enumWildcard "github.com/grubberdubber/dnsgod/modules/enumeration/wildcard"
@@ -44,6 +46,7 @@ import (
 	protoHTTPS "github.com/grubberdubber/dnsgod/modules/protocol/https"
 	protoLLMNR "github.com/grubberdubber/dnsgod/modules/protocol/llmnr"
 	protoMDNS "github.com/grubberdubber/dnsgod/modules/protocol/mdns"
+	protoNAT64 "github.com/grubberdubber/dnsgod/modules/protocol/nat64"
 )
 
 // New builds a Registry with every built-in module registered.
@@ -57,6 +60,7 @@ func New() (*core.Registry, error) {
 		enumNSEC3.New(),
 		enumPassive.New(),
 		enumPermutation.New(),
+		enumRecords.New(),
 		enumReverse.New(),
 		enumSRV.New(),
 		enumWildcard.New(),
@@ -69,10 +73,12 @@ func New() (*core.Registry, error) {
 		protoHTTPS.New(),
 		protoLLMNR.New(),
 		protoMDNS.New(),
+		protoNAT64.New(),
 		assessZoneTransfer.New(),
 		assessAmplification.New(),
 		assessCAA.New(),
 		assessCache.New(),
+		assessCNAMEChain.New(),
 		assessDANE.New(),
 		assessDelegation.New(),
 		assessMail.New(),

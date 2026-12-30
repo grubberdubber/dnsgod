@@ -66,7 +66,7 @@ var Presets = map[string]Preset{
 	},
 	"takeover": {
 		Name:        "takeover",
-		Modules:     []string{"assessment.takeover", "enumeration.active", "enumeration.passive", "enumeration.permutation", "enumeration.wildcard"},
+		Modules:     []string{"assessment.takeover", "assessment.cname_chain", "enumeration.active", "enumeration.passive", "enumeration.permutation", "enumeration.wildcard"},
 		Description: "Dangling CNAME/NS takeover checks plus enumeration sources and wildcard detection.",
 	},
 	"zone": {
@@ -81,7 +81,7 @@ var Presets = map[string]Preset{
 	},
 	"enum": {
 		Name:        "enum",
-		Modules:     []string{"enumeration.active", "enumeration.dnssd", "enumeration.srv", "enumeration.reverse", "enumeration.permutation", "enumeration.bruteforce", "enumeration.wildcard"},
+		Modules:     []string{"enumeration.active", "enumeration.dnssd", "enumeration.records", "enumeration.srv", "enumeration.reverse", "enumeration.permutation", "enumeration.bruteforce", "enumeration.wildcard"},
 		Description: "Active enumeration, SRV services, reverse PTR, permutations, brute force and wildcard detection.",
 	},
 	"hijack": {
@@ -101,8 +101,8 @@ var Presets = map[string]Preset{
 	},
 	"protocol": {
 		Name:        "protocol",
-		Modules:     []string{"protocol.dns", "protocol.dnssec", "protocol.doh", "protocol.dot", "protocol.doq", "protocol.edns", "protocol.https", "protocol.mdns", "protocol.llmnr"},
-		Description: "DNS, DNSSEC, DoH, DoT, DoQ, EDNS, SVCB/HTTPS, mDNS and LLMNR protocol checks.",
+		Modules:     []string{"protocol.dns", "protocol.dnssec", "protocol.doh", "protocol.dot", "protocol.doq", "protocol.edns", "protocol.https", "protocol.mdns", "protocol.llmnr", "protocol.nat64"},
+		Description: "DNS, DNSSEC, DoH, DoT, DoQ, EDNS, SVCB/HTTPS, mDNS, LLMNR and DNS64/NAT64 protocol checks.",
 	},
 	"local": {
 		Name:        "local",

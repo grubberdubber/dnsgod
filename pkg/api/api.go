@@ -3,6 +3,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -23,11 +24,25 @@ import (
 type Server struct {
 	registry *core.Registry
 	version  string
+	apiKey   string
+}
+
+// Option configures a Server.
+type Option func(*Server)
+
+// WithAPIKey requires clients to present this key as a Bearer token or in the
+// X-API-Key header for all /api/v1 endpoints. /health stays open.
+func WithAPIKey(key string) Option {
+	return func(s *Server) { s.apiKey = strings.TrimSpace(key) }
 }
 
 // New creates a Server backed by the given module registry.
-func New(reg *core.Registry, version string) *Server {
-	return &Server{registry: reg, version: version}
+func New(reg *core.Registry, version string, opts ...Option) *Server {
+	s := &Server{registry: reg, version: version}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 type moduleInfo struct {
@@ -70,7 +85,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/modules", s.handleModules)
 	mux.HandleFunc("/api/v1/profiles", s.handleProfiles)
 	mux.HandleFunc("/api/v1/scan", s.handleScan)
-	return mux
+	if s.apiKey == "" {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		key := ""
+		if h := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(h), "bearer ") {
+			key = strings.TrimSpace(h[7:])
+		}
+		if key == "" {
+			key = strings.TrimSpace(r.Header.Get("X-API-Key"))
+		}
+		if subtle.ConstantTimeCompare([]byte(key), []byte(s.apiKey)) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized: provide a valid API key")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

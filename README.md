@@ -8,7 +8,7 @@ framework DNS-first de enumeración, análisis de protocolo, evaluación de segu
 
 - **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`), logging estructurado (`zerolog`).
 - **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red.
-- **38 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **41 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
 - **Hallazgos con confianza y estado**: severidad, `confidence` (high/medium/low), `status` (verified/potential/observed/inconclusive), deduplicación con `occurrences` y evidencia combinada, y `remediation`.
 - **Módulos críticos**: delegación NS (lame/glue/seriales), CAA, RDAP del registrador (transfer lock/expiry), amplificación DNS y wildcard.
 - **Evidencia reproducible**: cada hallazgo incluye query, tipo, respuesta/detalle y timestamp; severidad, estado (`potential`/`verified`), CWE/CVE/RFC/ATT&CK y tags.
@@ -68,6 +68,7 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 ./bin/dnsgod findings list report.json --min-severity medium
 ./bin/dnsgod findings export report.json -f csv -o findings.csv
 ./bin/dnsgod report inspect report.json
+./bin/dnsgod diff before.json after.json
 ./bin/dnsgod doctor
 ./bin/dnsgod validate report.json
 
@@ -144,7 +145,18 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/scan \
   -d '{"target":"example.com","profile":"active","scope":["example.com"],"format":"json"}'
 ```
 
-`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `terminal`). Acepta además `rate` (queries/s), `module_timeout_seconds`, `concurrency`, `categories`, `presets`, `exclude` y `min_severity`.
+`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `csv`, `terminal`). Acepta además `rate` (queries/s), `module_timeout_seconds`, `concurrency`, `categories`, `presets`, `exclude` y `min_severity`.
+
+La API escucha en `127.0.0.1:8080` por defecto. Para exigir autenticación:
+
+```bash
+./bin/dnsgod serve --api-key "$SECRET"
+curl -H "Authorization: Bearer $SECRET" http://127.0.0.1:8080/api/v1/modules
+# o con HTTPS:
+./bin/dnsgod serve --addr 0.0.0.0:8443 --api-key "$SECRET" --tls-cert cert.pem --tls-key key.pem
+```
+
+`/health` queda abierto; el resto de `/api/v1` exige `Authorization: Bearer <clave>` o `X-API-Key: <clave>`. También se puede definir `DNSGOD_API_KEY`.
 
 ## Arquitectura
 
@@ -159,7 +171,7 @@ internal/
   scope/                    ScopeGuard (autorización obligatoria)
   plugins/                  (reservado para plugins externos JSON-RPC)
   reporting/                Render JSON/JSONL/MD/HTML/SARIF/terminal + Validate
-  registry/                 Registro de los 38 módulos built-in
+  registry/                 Registro de los 41 módulos built-in
   cli/                      Comandos Cobra
 modules/
   enumeration/{passive,active,bruteforce,permutation,reverse}/

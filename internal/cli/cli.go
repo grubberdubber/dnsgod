@@ -79,6 +79,7 @@ Quick examples (short flags, nmap-style):
 	root.AddCommand(newReportCommand())
 	root.AddCommand(newFindingsCommand())
 	root.AddCommand(newDoctorCommand())
+	root.AddCommand(newDiffCommand())
 	return root
 }
 
@@ -713,19 +714,38 @@ func newValidateCommand() *cobra.Command {
 }
 
 func newServeCommand() *cobra.Command {
-	var addr string
+	var addr, apiKey, tlsCert, tlsKey string
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Start the HTTP API",
+		Long: `Start the DNSGod HTTP API.
+
+The default listen address is 127.0.0.1:8080 (localhost only).
+Set --api-key (or DNSGOD_API_KEY) to require a Bearer token or X-API-Key header.
+Set --tls-cert and --tls-key to serve HTTPS.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			reg, err := registry.New()
 			if err != nil {
 				return err
 			}
+			if apiKey == "" {
+				apiKey = os.Getenv("DNSGOD_API_KEY")
+			}
+			if (tlsCert == "") != (tlsKey == "") {
+				return errors.New("--tls-cert and --tls-key must be provided together")
+			}
 			srv := &http.Server{
 				Addr:              addr,
-				Handler:           api.New(reg, Version).Handler(),
+				Handler:           api.New(reg, Version, api.WithAPIKey(apiKey)).Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       30 * time.Second,
+				WriteTimeout:      10 * time.Minute,
+				IdleTimeout:       60 * time.Second,
+			}
+			if !strings.HasPrefix(addr, "127.0.0.1") && !strings.HasPrefix(addr, "localhost") && !strings.HasPrefix(addr, "[::1]") {
+				if apiKey == "" && tlsCert == "" {
+					fmt.Fprintln(os.Stderr, "[WARN] API is bound to a non-loopback address without --api-key or TLS")
+				}
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -735,14 +755,24 @@ func newServeCommand() *cobra.Command {
 				defer cancel()
 				_ = srv.Shutdown(shutdownCtx)
 			}()
-			fmt.Fprintf(os.Stderr, "dnsgod api listening on %s\n", addr)
+			if tlsCert != "" {
+				fmt.Fprintf(os.Stderr, "dnsgod api listening on https://%s\n", addr)
+				if err := srv.ListenAndServeTLS(tlsCert, tlsKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					return err
+				}
+				return nil
+			}
+			fmt.Fprintf(os.Stderr, "dnsgod api listening on http://%s\n", addr)
 			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				return err
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&addr, "addr", "a", "127.0.0.1:8080", "listen address")
+	cmd.Flags().StringVarP(&addr, "addr", "a", "127.0.0.1:8080", "listen address (default localhost only)")
+	cmd.Flags().StringVar(&apiKey, "api-key", "", "require this API key for /api/v1 (or set DNSGOD_API_KEY)")
+	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "TLS certificate file (enables HTTPS)")
+	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "TLS private key file (enables HTTPS)")
 	return cmd
 }
 
@@ -1013,4 +1043,164 @@ func newDoctorCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func findingDiffKey(f models.Finding) string {
+	asset := f.AffectedAsset
+	if asset == "" {
+		asset = f.Target
+	}
+	return strings.ToLower(f.Module + "|" + f.Title + "|" + asset)
+}
+
+type diffChange struct {
+	Key           string `json:"key"`
+	Module        string `json:"module"`
+	Title         string `json:"title"`
+	Asset         string `json:"asset"`
+	Change        string `json:"change"`
+	Severity      string `json:"severity"`
+	OldSeverity   string `json:"old_severity,omitempty"`
+	Status        string `json:"status,omitempty"`
+	OldStatus     string `json:"old_status,omitempty"`
+	Confidence    string `json:"confidence,omitempty"`
+	OldConfidence string `json:"old_confidence,omitempty"`
+}
+
+func newDiffCommand() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "diff <old.json> <new.json>",
+		Short: "Compare findings between two DNSGod JSON reports",
+		Long: `Compare two saved JSON reports and classify findings as NEW, REMOVED or
+CHANGED (severity, confidence or verification status changed).
+
+Example:
+  dnsgod scan example.com -p active -s example.com -f json -o before.json
+  dnsgod scan example.com -p active -s example.com -f json -o after.json
+  dnsgod diff before.json after.json`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			oldDoc, err := loadReportDoc(args[0])
+			if err != nil {
+				return err
+			}
+			newDoc, err := loadReportDoc(args[1])
+			if err != nil {
+				return err
+			}
+			oldMap := map[string]models.Finding{}
+			for _, f := range oldDoc.Findings {
+				oldMap[findingDiffKey(f)] = f
+			}
+			newMap := map[string]models.Finding{}
+			for _, f := range newDoc.Findings {
+				newMap[findingDiffKey(f)] = f
+			}
+			keys := make([]string, 0, len(oldMap)+len(newMap))
+			seen := map[string]bool{}
+			for k := range oldMap {
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+			for k := range newMap {
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
+			}
+			sort.Strings(keys)
+			changes := []diffChange{}
+			for _, k := range keys {
+				of, inOld := oldMap[k]
+				nf, inNew := newMap[k]
+				switch {
+				case inNew && !inOld:
+					asset := nf.AffectedAsset
+					if asset == "" {
+						asset = nf.Target
+					}
+					changes = append(changes, diffChange{
+						Key: k, Module: nf.Module, Title: nf.Title, Asset: asset,
+						Change: "NEW", Severity: string(nf.Severity), Status: nf.Status, Confidence: string(nf.Confidence),
+					})
+				case inOld && !inNew:
+					asset := of.AffectedAsset
+					if asset == "" {
+						asset = of.Target
+					}
+					changes = append(changes, diffChange{
+						Key: k, Module: of.Module, Title: of.Title, Asset: asset,
+						Change: "REMOVED", Severity: string(of.Severity), OldSeverity: string(of.Severity),
+						Status: of.Status, Confidence: string(of.Confidence),
+					})
+				default:
+					asset := nf.AffectedAsset
+					if asset == "" {
+						asset = nf.Target
+					}
+					if of.Severity != nf.Severity || of.Status != nf.Status || of.Confidence != nf.Confidence {
+						changes = append(changes, diffChange{
+							Key: k, Module: nf.Module, Title: nf.Title, Asset: asset,
+							Change: "CHANGED", Severity: string(nf.Severity), OldSeverity: string(of.Severity),
+							Status: nf.Status, OldStatus: of.Status, Confidence: string(nf.Confidence), OldConfidence: string(of.Confidence),
+						})
+					}
+				}
+			}
+			counts := map[string]int{"NEW": 0, "REMOVED": 0, "CHANGED": 0}
+			for _, c := range changes {
+				counts[c.Change]++
+			}
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]any{
+					"old": args[0], "new": args[1],
+					"old_findings": len(oldDoc.Findings), "new_findings": len(newDoc.Findings),
+					"counts": counts, "changes": changes,
+				})
+			}
+			fmt.Printf("DNSGod report diff\n")
+			fmt.Printf("Old: %s (%d findings)\n", args[0], len(oldDoc.Findings))
+			fmt.Printf("New: %s (%d findings)\n\n", args[1], len(newDoc.Findings))
+			if len(changes) == 0 {
+				fmt.Println("No finding differences.")
+				return nil
+			}
+			for _, c := range changes {
+				switch c.Change {
+				case "NEW":
+					fmt.Printf("[NEW]     [%s] %s  %s (%s)\n", strings.ToUpper(c.Severity), c.Module, c.Title, c.Asset)
+				case "REMOVED":
+					fmt.Printf("[REMOVED] [%s] %s  %s (%s)\n", strings.ToUpper(c.Severity), c.Module, c.Title, c.Asset)
+				case "CHANGED":
+					parts := []string{}
+					if c.OldSeverity != c.Severity {
+						parts = append(parts, fmt.Sprintf("severity %s -> %s", c.OldSeverity, c.Severity))
+					}
+					if c.OldStatus != c.Status {
+						parts = append(parts, fmt.Sprintf("status %s -> %s", emptyDash(c.OldStatus), emptyDash(c.Status)))
+					}
+					if c.OldConfidence != c.Confidence {
+						parts = append(parts, fmt.Sprintf("confidence %s -> %s", c.OldConfidence, c.Confidence))
+					}
+					fmt.Printf("[CHANGED] %s  %s (%s): %s\n", c.Module, c.Title, c.Asset, strings.Join(parts, ", "))
+				}
+			}
+			fmt.Printf("\nSummary: %d new · %d changed · %d removed\n", counts["NEW"], counts["CHANGED"], counts["REMOVED"])
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&asJSON, "json", "j", false, "output diff as JSON")
+	return cmd
+}
+
+func emptyDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }

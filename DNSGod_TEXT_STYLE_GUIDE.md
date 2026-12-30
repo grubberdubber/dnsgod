@@ -100,7 +100,9 @@ warnings; they never become security findings and must not abort the rest of the
 - Positional target or `--target`; authorized scope via `-s/--scope` and `--cidr`.
 - Mode separation: controlled-attack modules require `--profile attack`.
 - Commands: `scan`, `modules list|inspect|search|run`, `categories`, `presets`, `profiles`,
-  `findings list|export`, `report inspect`, `doctor`, `validate`, `serve`, `version`.
+  `findings list|export`, `report inspect`, `diff`, `doctor`, `validate`, `serve`, `version`.
+- `diff <old.json> <new.json>` classifies findings as `[NEW]`, `[CHANGED]` or `[REMOVED]`.
+- The HTTP API listens on localhost; `--api-key` and `--tls-cert/--tls-key` protect remote use.
 - Exit codes: `0` success; `1` execution failure; `2` threshold/usage failure
   (`--fail-on` or invalid flags).
 
