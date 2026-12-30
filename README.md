@@ -31,69 +31,94 @@ make build           # bin/dnsgod
 
 ## Uso rápido
 
+Flags cortas estilo nmap (`-p`, `-s`, `-C`, `-m`, `-x`, `-t`, `-T`, `-f`, `-o`, `-l`...).
+Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer dominio del scope).
+
 ```bash
 # Solo fuentes externas (no toca la infraestructura objetivo)
-./bin/dnsgod scan example.com --profile passive --format terminal
+./bin/dnsgod scan example.com -p passive
 
 # Enumeración + protocolo + evaluación (requiere scope explícito)
-./bin/dnsgod scan example.com --profile active --scope example.com
+./bin/dnsgod scan example.com -p active -s example.com
+./bin/dnsgod scan -s example.com -p active          # target omitido: usa el scope
+
+# Empezar por una categoría o por una debilidad concreta
+./bin/dnsgod scan -s example.com -C assessment      # solo evaluación
+./bin/dnsgod scan -s example.com --preset mail      # SPF/DMARC/DKIM/MX/DANE/MTA-STS/TLS-RPT
+./bin/dnsgod scan -s example.com --preset takeover  # dangling CNAME/NS
+./bin/dnsgod scan example.com -p active -s example.com --preset dnssec,hygiene
+
+# Elegir un solo módulo, o excluir módulos
+./bin/dnsgod scan example.com -p active -s example.com -m assessment.mail
+./bin/dnsgod scan example.com -p active -s example.com -C enum -x enumeration.bruteforce
 
 # Enumeración profunda con wordlist
-./bin/dnsgod scan example.com --profile deep --scope example.com \
-  --wordlist dictionaries/subdomains.txt --concurrency 30
+./bin/dnsgod scan example.com -p deep -s example.com -w dictionaries/subdomains.txt -T 30
 
-# Informe HTML
-./bin/dnsgod scan example.com --profile active --scope example.com \
-  --format html --output report.html
-
-# Informe SARIF 2.1 para pipelines
-./bin/dnsgod scan example.com --profile active --scope example.com \
-  --format sarif --output report.sarif
-
-# Validar un informe JSON
+# Informes
+./bin/dnsgod scan example.com -p active -s example.com -f html -o report.html
+./bin/dnsgod scan example.com -p active -s example.com -f sarif -o report.sarif
 ./bin/dnsgod validate report.json
 
-# Ver qué módulos se ejecutarían y excluir algunos
-./bin/dnsgod scan example.com --profile active --scope example.com --list
-./bin/dnsgod scan example.com --profile active --scope example.com \
-  --exclude enumeration.bruteforce,assessment.mail
+# Pipeline: filtrar ruido y fallar con exit code 2 si hay findings >= high
+./bin/dnsgod scan example.com -p active -s example.com --min-severity medium --fail-on high -q
+
+# Ver qué módulos se ejecutarían / catálogo
+./bin/dnsgod scan example.com -p active -s example.com -l
+./bin/dnsgod scan -s example.com -C assessment -l
+./bin/dnsgod scan -s example.com --preset mail -l
+./bin/dnsgod modules list -C assessment
+./bin/dnsgod modules list -j
+./bin/dnsgod categories
+./bin/dnsgod presets
 
 # Ejecutar un módulo concreto
 ./bin/dnsgod modules run assessment.takeover example.com \
-  --scope example.com --extra subdomains=www,api,dev
+  -s example.com --extra subdomains=www,api,dev
 
 # Arnés MITM local (perfil attack + scope explícito)
-./bin/dnsgod scan example.com --profile attack --scope example.com \
-  --modules attacks.mitm_dns --extra listen=127.0.0.1:5353 \
-  --extra rules=api.example.com=10.1.2.3 --timeout 10s
+./bin/dnsgod scan example.com -p attack -s example.com \
+  -m attacks.mitm_dns --extra listen=127.0.0.1:5353 \
+  --extra rules=api.example.com=10.1.2.3 -t 10
 
 # API HTTP
 ./bin/dnsgod serve --addr 127.0.0.1:8080
 ```
 
-### Flags principales de `scan`
+### Flags de `scan`
 
-| Flag | Descripción |
-| --- | --- |
-| `--profile` | `passive`, `active`, `deep`, `attack`, `custom` (default `active`) |
-| `--scope` | Dominios autorizados, separados por coma o repetidos |
-| `--cidr` | CIDRs autorizados (para `enumeration.reverse`, ataques a resolvers en scope) |
-| `--allow-private` | Permite IPs privadas/loopback en scope |
-| `--resolvers` | Resolvers a usar (`IP[:port]`) |
-| `--tcp`, `--edns0` | Transporte/EDNS0 del resolver pool |
-| `--timeout` | Timeout por query y ventana de arneses |
-| `--module-timeout` | Tiempo máximo por módulo (0 = sin límite) |
-| `--rate` | Límite global de queries por segundo entre módulos (0 = sin límite) |
-| `--concurrency` | Concurrencia (0 = default del perfil) |
-| `--wordlist` | Archivo de palabras para bruteforce/permutación |
-| `--depth` | Pista de profundidad (p.ej. límite del NSEC walk) |
-| `--modules` | Lista explícita de módulos |
-| `--exclude` | Módulos a excluir del perfil |
-| `--list` | Lista los módulos que se ejecutarían y sale |
-| `--extra k=v` | Opciones de módulo (ver docs/modules/README.md) |
-| `--format` | `terminal`, `json`, `jsonl`, `md`, `html`, `sarif` |
-| `--output` | Archivo de salida (default stdout) |
-| `--log-level` | `debug`, `info`, `warn`, `error` |
+| Corta | Larga | Descripción |
+| --- | --- | --- |
+| `-p` | `--profile` | `passive`, `active`, `deep`, `attack`, `custom` (default `active`) |
+| `-s` | `--scope` | Dominios autorizados, separados por coma o repetidos |
+| | `--cidr` | CIDRs autorizados (para `enumeration.reverse`, ataques a resolvers en scope) |
+| | `--allow-private` | Permite IPs privadas/loopback en scope |
+| `-C` | `--category` | Solo módulos de la categoría: `enum`/`enumeration`, `protocol`/`proto`, `assessment`/`assess`, `attack`, `intelligence`/`intel`, `all` |
+| | `--preset` | Preset de debilidades: `mail`, `dnssec`, `takeover`, `zone`, `hygiene`, `enum`, `protocol`, `intel`, `attack` (ver `dnsgod presets`) |
+| `-m` | `--modules` | Módulos explícitos (uno solo o lista); se valida contra el perfil |
+| `-x` | `--exclude` | Módulos a excluir de la selección |
+| `-l` | `--list` | Lista los módulos que se ejecutarían y sale |
+| `-t` | `--timeout` | Timeout por query/arnés: `5s`, `500ms` o segundos planos (`5`) |
+| | `--module-timeout` | Tiempo máximo por módulo (0 = sin límite) |
+| | `--rate` | Límite global de queries por segundo entre módulos (0 = sin límite) |
+| `-T` | `--concurrency` | Concurrencia (0 = default del perfil) |
+| `-r` | `--resolvers` | Resolvers a usar (`IP[:port]`) |
+| | `--tcp`, `--edns0` | Transporte/EDNS0 del resolver pool |
+| `-w` | `--wordlist` | Archivo de palabras para bruteforce/permutación |
+| `-d` | `--depth` | Pista de profundidad (p.ej. límite del NSEC walk) |
+| `-f` | `--format` | `terminal`, `json`, `jsonl`, `md`, `html`, `sarif` |
+| `-o` | `--output` | Archivo de salida (default stdout; `-` = stdout) |
+| | `--min-severity` | Solo conserva findings con severidad >= `info`/`low`/`medium`/`high`/`critical` |
+| | `--fail-on` | Sale con código 2 si hay algún finding con severidad >= el valor indicado |
+| `-q` | `--quiet` | Salida terminal mínima: solo líneas de findings |
+| | `--no-color` | Desactiva colores ANSI (también respeta `NO_COLOR`; el color solo se usa en TTY) |
+| `-v` | `--verbose` | Logging `debug` |
+| | `--log-level` | `debug`, `info`, `warn`, `error` |
+| | `--extra k=v` | Opciones de módulo (ver docs/modules/README.md) |
+
+Alias: `dnsgod s` = `scan`, `dnsgod mod` = `modules`, `dnsgod cats` = `categories`.
+La terminal colorea severidades (info dim, low cian, medium amarillo, high/critical rojo) y muestra duración y resumen por severidad.
+Los códigos de salida son: `0` OK, `1` error, `2` umbral `--fail-on` alcanzado.
 
 ### API HTTP
 
@@ -107,7 +132,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/scan \
   -d '{"target":"example.com","profile":"active","scope":["example.com"],"format":"json"}'
 ```
 
-`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `terminal`). Acepta además `rate` (queries/s), `module_timeout_seconds` y `concurrency`.
+`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `terminal`). Acepta además `rate` (queries/s), `module_timeout_seconds`, `concurrency`, `categories`, `presets`, `exclude` y `min_severity`.
 
 ## Arquitectura
 

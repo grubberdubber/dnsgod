@@ -72,14 +72,17 @@ func ProfileNames() []string {
 
 // ScanRequest is a complete scan specification.
 type ScanRequest struct {
-	Target   models.Target
-	Profile  string
-	Guard    *scope.Guard
-	Resolver resolver.Querier
-	Options  models.Options
-	Modules  []string
-	Logger   zerolog.Logger
-	Registry *core.Registry
+	Target     models.Target
+	Profile    string
+	Guard      *scope.Guard
+	Resolver   resolver.Querier
+	Options    models.Options
+	Modules    []string
+	Categories []string
+	Presets    []string
+	Exclude    []string
+	Logger     zerolog.Logger
+	Registry   *core.Registry
 }
 
 // ScanResult aggregates every module result of a scan.
@@ -96,42 +99,7 @@ type ScanResult struct {
 
 // Select returns the modules matching the profile and optional explicit list.
 func Select(reg *core.Registry, profile string, only []string) ([]core.Module, error) {
-	if reg == nil {
-		return nil, fmt.Errorf("engine: nil registry")
-	}
-	p, ok := Profiles[profile]
-	if !ok {
-		return nil, fmt.Errorf("engine: unknown profile %q (valid: %v)", profile, ProfileNames())
-	}
-	var mods []core.Module
-	if len(only) > 0 {
-		for _, name := range only {
-			m, ok := reg.Get(name)
-			if !ok {
-				return nil, fmt.Errorf("engine: unknown module %q", name)
-			}
-			if m.Mode() == models.ModeControlledAttack && !p.Attack {
-				return nil, fmt.Errorf("engine: module %q is a controlled-attack module; use --profile attack", name)
-			}
-			mods = append(mods, m)
-		}
-	} else {
-		tiers := make(map[models.Tier]bool, len(p.Tiers))
-		for _, t := range p.Tiers {
-			tiers[t] = true
-		}
-		for _, m := range reg.List() {
-			if m.Mode() == models.ModeControlledAttack && !p.Attack {
-				continue
-			}
-			if !tiers[m.Tier()] {
-				continue
-			}
-			mods = append(mods, m)
-		}
-	}
-	sort.Slice(mods, func(i, j int) bool { return mods[i].Name() < mods[j].Name() })
-	return mods, nil
+	return SelectFiltered(reg, profile, Selection{Modules: only})
 }
 
 // Run executes a scan.
@@ -152,7 +120,20 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 	if err := req.Guard.ValidateTarget(req.Target.Domain, req.Target.IPs, req.Target.CIDRs); err != nil {
 		return ScanResult{}, err
 	}
-	mods, err := Select(req.Registry, req.Profile, req.Modules)
+	minRank := 0
+	if req.Options.MinSeverity != "" {
+		minSev, ok := models.ParseSeverity(req.Options.MinSeverity)
+		if !ok {
+			return ScanResult{}, fmt.Errorf("engine: invalid min severity %q (use info, low, medium, high, critical)", req.Options.MinSeverity)
+		}
+		minRank = models.SeverityRank(minSev)
+	}
+	mods, err := SelectFiltered(req.Registry, req.Profile, Selection{
+		Modules:    req.Modules,
+		Categories: req.Categories,
+		Presets:    req.Presets,
+		Exclude:    req.Exclude,
+	})
 	if err != nil {
 		return ScanResult{}, err
 	}
@@ -234,6 +215,25 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 		}
 		res.Findings = append(res.Findings, res.ModuleResults[i].Findings...)
 	}
+	if minRank > 0 {
+		kept := make([]models.Finding, 0, len(res.Findings))
+		for _, f := range res.Findings {
+			if models.SeverityRank(f.Severity) >= minRank {
+				kept = append(kept, f)
+			}
+		}
+		res.Findings = kept
+		for i := range res.ModuleResults {
+			mf := make([]models.Finding, 0, len(res.ModuleResults[i].Findings))
+			for _, f := range res.ModuleResults[i].Findings {
+				if models.SeverityRank(f.Severity) >= minRank {
+					mf = append(mf, f)
+				}
+			}
+			res.ModuleResults[i].Findings = mf
+		}
+	}
+
 	// Deterministic ordering: highest severity first, then module, then title.
 	sort.SliceStable(res.Findings, func(i, j int) bool {
 		ri, rj := models.SeverityRank(res.Findings[i].Severity), models.SeverityRank(res.Findings[j].Severity)

@@ -63,8 +63,21 @@ func Build(res engine.ScanResult, tool, version string) Report {
 	}
 }
 
-// Render serializes the report in the requested format.
+// RenderOptions controls optional terminal rendering behaviour.
+type RenderOptions struct {
+	// Color enables ANSI colour codes in terminal output.
+	Color bool
+	// Quiet prints only finding lines (no header, summary or errors banner).
+	Quiet bool
+}
+
+// Render serializes the report in the requested format without terminal colours.
 func Render(r Report, format string) ([]byte, error) {
+	return RenderWithOptions(r, format, RenderOptions{})
+}
+
+// RenderWithOptions serializes the report in the requested format.
+func RenderWithOptions(r Report, format string, opts RenderOptions) ([]byte, error) {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "", "json":
 		return renderJSON(r)
@@ -77,7 +90,7 @@ func Render(r Report, format string) ([]byte, error) {
 	case "sarif":
 		return renderSARIF(r)
 	case "terminal", "text", "txt":
-		return renderTerminal(r), nil
+		return []byte(renderTerminal(r, opts)), nil
 	default:
 		return nil, fmt.Errorf("reporting: unsupported format %q (use json, jsonl, md, html, sarif, terminal)", format)
 	}
@@ -181,27 +194,83 @@ func renderMarkdown(r Report) []byte {
 	return []byte(b.String())
 }
 
-func renderTerminal(r Report) []byte {
+const (
+	ansiReset  = "\x1b[0m"
+	ansiBold   = "\x1b[1m"
+	ansiDim    = "\x1b[2m"
+	ansiRed    = "\x1b[31m"
+	ansiYellow = "\x1b[33m"
+	ansiCyan   = "\x1b[36m"
+)
+
+func severityColor(s models.Severity) string {
+	switch s {
+	case models.SeverityCritical:
+		return "\x1b[1;31m"
+	case models.SeverityHigh:
+		return ansiRed
+	case models.SeverityMedium:
+		return ansiYellow
+	case models.SeverityLow:
+		return ansiCyan
+	default:
+		return ansiDim
+	}
+}
+
+func paint(s, code string, enabled bool) string {
+	if !enabled || code == "" {
+		return s
+	}
+	return code + s + ansiReset
+}
+
+func renderTerminal(r Report, opts RenderOptions) string {
+	color := opts.Color
 	var b strings.Builder
-	fmt.Fprintf(&b, "DNSGod %s — target: %s — profile: %s\n", r.Version, r.Target.Domain, r.Profile)
-	fmt.Fprintf(&b, "Scope: %s\n", r.Scope)
-	fmt.Fprintf(&b, "Findings: %d\n\n", r.Summary.Total)
-	if len(r.Findings) == 0 {
+	if !opts.Quiet {
+		header := fmt.Sprintf("DNSGod %s — target: %s — profile: %s", r.Version, r.Target.Domain, r.Profile)
+		fmt.Fprintf(&b, "%s\n", paint(header, ansiBold, color))
+		line := "Scope: " + r.Scope
+		if !r.FinishedAt.IsZero() && !r.StartedAt.IsZero() {
+			if d := r.FinishedAt.Sub(r.StartedAt); d > 0 {
+				line += " · Duration: " + d.Round(time.Millisecond).String()
+			}
+		}
+		fmt.Fprintf(&b, "%s\n", line)
+		fmt.Fprintf(&b, "Findings: %d\n\n", r.Summary.Total)
+	}
+	if len(r.Findings) == 0 && !opts.Quiet {
 		b.WriteString("  No findings.\n")
 	}
 	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "  [%-8s] %-34s %s\n", strings.ToUpper(string(f.Severity)), f.Module, f.Title)
+		badge := fmt.Sprintf("[%-8s]", strings.ToUpper(string(f.Severity)))
+		fmt.Fprintf(&b, "  %s %-34s %s\n", paint(badge, severityColor(f.Severity), color), f.Module, f.Title)
 		if f.Status != "" {
-			fmt.Fprintf(&b, "             status: %s\n", f.Status)
+			fmt.Fprintf(&b, "             %s\n", paint("status: "+f.Status, ansiDim, color))
 		}
 	}
 	if len(r.Errors) > 0 {
 		b.WriteString("\nModule errors:\n")
 		for _, e := range r.Errors {
-			fmt.Fprintf(&b, "  - %s\n", e)
+			fmt.Fprintf(&b, "  - %s\n", paint(e, ansiRed, color))
 		}
 	}
-	return []byte(b.String())
+	if !opts.Quiet {
+		order := []models.Severity{models.SeverityCritical, models.SeverityHigh, models.SeverityMedium, models.SeverityLow, models.SeverityInfo}
+		parts := make([]string, 0, len(order))
+		for _, s := range order {
+			if n := r.Summary.BySeverity[string(s)]; n > 0 {
+				parts = append(parts, paint(fmt.Sprintf("%s %d", s, n), severityColor(s), color))
+			}
+		}
+		summary := "none"
+		if len(parts) > 0 {
+			summary = strings.Join(parts, " · ")
+		}
+		fmt.Fprintf(&b, "\nSummary: %s\n", summary)
+	}
+	return b.String()
 }
 
 var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>

@@ -47,6 +47,23 @@ const (
 	SeverityCritical Severity = "critical"
 )
 
+// ParseSeverity parses a severity name or common abbreviation.
+func ParseSeverity(s string) (Severity, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "critical", "crit":
+		return SeverityCritical, true
+	case "high":
+		return SeverityHigh, true
+	case "medium", "med":
+		return SeverityMedium, true
+	case "low":
+		return SeverityLow, true
+	case "info", "informational", "information":
+		return SeverityInfo, true
+	}
+	return "", false
+}
+
 // SeverityRank returns a numeric rank for ordering.
 func SeverityRank(s Severity) int {
 	switch s {
@@ -83,6 +100,7 @@ type Options struct {
 	Concurrency   int               `json:"concurrency,omitempty"`
 	Profile       string            `json:"profile,omitempty"`
 	Depth         int               `json:"depth,omitempty"`
+	MinSeverity   string            `json:"min_severity,omitempty"`
 	Extra         map[string]string `json:"extra,omitempty"`
 }
 

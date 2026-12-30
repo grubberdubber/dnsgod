@@ -46,6 +46,10 @@ type scanRequest struct {
 	AllowPrivate         bool              `json:"allow_private"`
 	Resolvers            []string          `json:"resolvers"`
 	Modules              []string          `json:"modules"`
+	Categories           []string          `json:"categories"`
+	Presets              []string          `json:"presets"`
+	Exclude              []string          `json:"exclude"`
+	MinSeverity          string            `json:"min_severity"`
 	Wordlist             []string          `json:"wordlist"`
 	TimeoutSeconds       int               `json:"timeout_seconds"`
 	ModuleTimeoutSeconds int               `json:"module_timeout_seconds"`
@@ -185,17 +189,21 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		Concurrency:   req.Concurrency,
 		Profile:       req.Profile,
 		Depth:         req.Depth,
+		MinSeverity:   req.MinSeverity,
 		Extra:         req.Extra,
 	}
 	res, err := engine.Run(r.Context(), engine.ScanRequest{
-		Target:   target,
-		Profile:  req.Profile,
-		Guard:    guard,
-		Resolver: pool,
-		Options:  opts,
-		Modules:  req.Modules,
-		Logger:   logger,
-		Registry: s.registry,
+		Target:     target,
+		Profile:    req.Profile,
+		Guard:      guard,
+		Resolver:   pool,
+		Options:    opts,
+		Modules:    req.Modules,
+		Categories: req.Categories,
+		Presets:    req.Presets,
+		Exclude:    req.Exclude,
+		Logger:     logger,
+		Registry:   s.registry,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
