@@ -169,11 +169,14 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 	if logger.GetLevel() == zerolog.NoLevel {
 		logger = zerolog.Nop()
 	}
-	conc := req.Options.ConcurrencyOrDefault()
+	conc := req.Options.Concurrency
 	if conc <= 0 {
 		conc = p.Concurrency
 	}
-	pool := concurrency.New(conc, 0)
+	if conc <= 0 {
+		conc = 10
+	}
+	pool := concurrency.New(conc, req.Options.Rate)
 	moduleErrs := make([]string, len(mods))
 
 	_ = pool.Map(ctx, len(mods), func(ctx context.Context, i int) error {
@@ -185,6 +188,11 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 			Log:      logger.With().Str("module", m.Name()).Logger(),
 		}
 		mctx := core.WithDeps(ctx, deps)
+		if req.Options.ModuleTimeout > 0 {
+			var cancel context.CancelFunc
+			mctx, cancel = context.WithTimeout(mctx, req.Options.ModuleTimeout)
+			defer cancel()
+		}
 		out, runErr := m.Run(mctx, req.Target, req.Options)
 		finish := time.Now().UTC()
 		if runErr != nil {

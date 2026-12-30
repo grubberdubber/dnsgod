@@ -7,6 +7,8 @@ import (
 	"github.com/grubberdubber/dnsgod/internal/core"
 
 	assessCache "github.com/grubberdubber/dnsgod/modules/assessment/cache_security"
+	assessDANE "github.com/grubberdubber/dnsgod/modules/assessment/dane"
+	assessMail "github.com/grubberdubber/dnsgod/modules/assessment/mail"
 	assessRebinding "github.com/grubberdubber/dnsgod/modules/assessment/rebinding"
 	assessSpoofing "github.com/grubberdubber/dnsgod/modules/assessment/spoofing"
 	assessTakeover "github.com/grubberdubber/dnsgod/modules/assessment/takeover"
@@ -17,9 +19,12 @@ import (
 	attackSpoofingSim "github.com/grubberdubber/dnsgod/modules/attacks/spoofing_sim"
 	enumActive "github.com/grubberdubber/dnsgod/modules/enumeration/active"
 	enumBruteforce "github.com/grubberdubber/dnsgod/modules/enumeration/bruteforce"
+	enumHygiene "github.com/grubberdubber/dnsgod/modules/enumeration/hygiene"
+	enumNSEC3 "github.com/grubberdubber/dnsgod/modules/enumeration/nsec3"
 	enumPassive "github.com/grubberdubber/dnsgod/modules/enumeration/passive"
 	enumPermutation "github.com/grubberdubber/dnsgod/modules/enumeration/permutation"
 	enumReverse "github.com/grubberdubber/dnsgod/modules/enumeration/reverse"
+	enumSRV "github.com/grubberdubber/dnsgod/modules/enumeration/srv"
 	intelASN "github.com/grubberdubber/dnsgod/modules/intelligence/asn"
 	intelCertificates "github.com/grubberdubber/dnsgod/modules/intelligence/certificates"
 	intelCloud "github.com/grubberdubber/dnsgod/modules/intelligence/cloud"
@@ -29,6 +34,7 @@ import (
 	protoDoH "github.com/grubberdubber/dnsgod/modules/protocol/doh"
 	protoDoQ "github.com/grubberdubber/dnsgod/modules/protocol/doq"
 	protoDoT "github.com/grubberdubber/dnsgod/modules/protocol/dot"
+	protoEDNS "github.com/grubberdubber/dnsgod/modules/protocol/edns"
 )
 
 // New builds a Registry with every built-in module registered.
@@ -37,16 +43,22 @@ func New() (*core.Registry, error) {
 	mods := []core.Module{
 		enumActive.New(),
 		enumBruteforce.New(),
+		enumHygiene.New(),
+		enumNSEC3.New(),
 		enumPassive.New(),
 		enumPermutation.New(),
 		enumReverse.New(),
+		enumSRV.New(),
 		protoDNS.New(),
 		protoDNSSEC.New(),
 		protoDoH.New(),
 		protoDoT.New(),
 		protoDoQ.New(),
+		protoEDNS.New(),
 		assessZoneTransfer.New(),
 		assessCache.New(),
+		assessDANE.New(),
+		assessMail.New(),
 		assessRebinding.New(),
 		assessSpoofing.New(),
 		assessTakeover.New(),

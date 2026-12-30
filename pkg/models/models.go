@@ -75,13 +75,15 @@ type Target struct {
 
 // Options are per-run tuning parameters supplied by the operator.
 type Options struct {
-	Resolvers   []string          `json:"resolvers,omitempty"`
-	Wordlist    []string          `json:"-"`
-	Timeout     time.Duration     `json:"timeout,omitempty"`
-	Concurrency int               `json:"concurrency,omitempty"`
-	Profile     string            `json:"profile,omitempty"`
-	Depth       int               `json:"depth,omitempty"`
-	Extra       map[string]string `json:"extra,omitempty"`
+	Resolvers     []string          `json:"resolvers,omitempty"`
+	Wordlist      []string          `json:"-"`
+	Timeout       time.Duration     `json:"timeout,omitempty"`
+	ModuleTimeout time.Duration     `json:"module_timeout,omitempty"`
+	Rate          float64           `json:"rate,omitempty"`
+	Concurrency   int               `json:"concurrency,omitempty"`
+	Profile       string            `json:"profile,omitempty"`
+	Depth         int               `json:"depth,omitempty"`
+	Extra         map[string]string `json:"extra,omitempty"`
 }
 
 // TimeoutOrDefault returns the configured timeout or a sane default.

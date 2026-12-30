@@ -39,22 +39,24 @@ type moduleInfo struct {
 }
 
 type scanRequest struct {
-	Target         string            `json:"target"`
-	Profile        string            `json:"profile"`
-	Scope          []string          `json:"scope"`
-	CIDRs          []string          `json:"cidrs"`
-	AllowPrivate   bool              `json:"allow_private"`
-	Resolvers      []string          `json:"resolvers"`
-	Modules        []string          `json:"modules"`
-	Wordlist       []string          `json:"wordlist"`
-	TimeoutSeconds int               `json:"timeout_seconds"`
-	Concurrency    int               `json:"concurrency"`
-	Depth          int               `json:"depth"`
-	Extra          map[string]string `json:"extra"`
-	Format         string            `json:"format"`
-	TCP            bool              `json:"tcp"`
-	EDNS0          bool              `json:"edns0"`
-	LogLevel       string            `json:"log_level"`
+	Target               string            `json:"target"`
+	Profile              string            `json:"profile"`
+	Scope                []string          `json:"scope"`
+	CIDRs                []string          `json:"cidrs"`
+	AllowPrivate         bool              `json:"allow_private"`
+	Resolvers            []string          `json:"resolvers"`
+	Modules              []string          `json:"modules"`
+	Wordlist             []string          `json:"wordlist"`
+	TimeoutSeconds       int               `json:"timeout_seconds"`
+	ModuleTimeoutSeconds int               `json:"module_timeout_seconds"`
+	Rate                 float64           `json:"rate"`
+	Concurrency          int               `json:"concurrency"`
+	Depth                int               `json:"depth"`
+	Extra                map[string]string `json:"extra"`
+	Format               string            `json:"format"`
+	TCP                  bool              `json:"tcp"`
+	EDNS0                bool              `json:"edns0"`
+	LogLevel             string            `json:"log_level"`
 }
 
 // Handler returns the HTTP handler for the API.
@@ -175,13 +177,15 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		EDNS0:   req.EDNS0,
 	})
 	opts := models.Options{
-		Resolvers:   req.Resolvers,
-		Wordlist:    req.Wordlist,
-		Timeout:     timeout,
-		Concurrency: req.Concurrency,
-		Profile:     req.Profile,
-		Depth:       req.Depth,
-		Extra:       req.Extra,
+		Resolvers:     req.Resolvers,
+		Wordlist:      req.Wordlist,
+		Timeout:       timeout,
+		ModuleTimeout: time.Duration(req.ModuleTimeoutSeconds) * time.Second,
+		Rate:          req.Rate,
+		Concurrency:   req.Concurrency,
+		Profile:       req.Profile,
+		Depth:         req.Depth,
+		Extra:         req.Extra,
 	}
 	res, err := engine.Run(r.Context(), engine.ScanRequest{
 		Target:   target,
@@ -217,6 +221,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		contentType = "text/plain; charset=utf-8"
 	case "jsonl", "ndjson":
 		contentType = "application/x-ndjson"
+	case "sarif":
+		contentType = "application/sarif+json"
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(http.StatusOK)

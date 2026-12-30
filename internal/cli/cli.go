@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,26 +44,31 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newProfilesCommand())
 	root.AddCommand(newVersionCommand())
 	root.AddCommand(newServeCommand())
+	root.AddCommand(newValidateCommand())
 	return root
 }
 
 type scanFlags struct {
-	profile      string
-	scope        []string
-	cidrs        []string
-	allowPrivate bool
-	resolvers    []string
-	tcp          bool
-	edns0        bool
-	timeout      time.Duration
-	concurrency  int
-	wordlist     string
-	depth        int
-	format       string
-	output       string
-	modules      []string
-	extra        []string
-	logLevel     string
+	profile       string
+	scope         []string
+	cidrs         []string
+	allowPrivate  bool
+	resolvers     []string
+	tcp           bool
+	edns0         bool
+	timeout       time.Duration
+	moduleTimeout time.Duration
+	rate          float64
+	concurrency   int
+	wordlist      string
+	exclude       []string
+	list          bool
+	depth         int
+	format        string
+	output        string
+	modules       []string
+	extra         []string
+	logLevel      string
 }
 
 func (f *scanFlags) bind(cmd *cobra.Command) {
@@ -75,10 +81,14 @@ func (f *scanFlags) bind(cmd *cobra.Command) {
 	fl.BoolVar(&f.tcp, "tcp", false, "use TCP for resolver queries")
 	fl.BoolVar(&f.edns0, "edns0", false, "enable EDNS0 on resolver queries")
 	fl.DurationVar(&f.timeout, "timeout", 5*time.Second, "per-query and harness timeout")
+	fl.DurationVar(&f.moduleTimeout, "module-timeout", 0, "per-module timeout (0 = no per-module limit)")
+	fl.Float64Var(&f.rate, "rate", 0, "global rate limit in queries per second across modules (0 = unlimited)")
 	fl.IntVar(&f.concurrency, "concurrency", 0, "worker concurrency (0 = profile default)")
 	fl.StringVar(&f.wordlist, "wordlist", "", "wordlist file for brute-force/permutation modules")
 	fl.IntVar(&f.depth, "depth", 0, "analysis depth hint (e.g. NSEC walk limit)")
-	fl.StringVar(&f.format, "format", "terminal", "output format: terminal, json, jsonl, md, html")
+	fl.StringVar(&f.format, "format", "terminal", "output format: terminal, json, jsonl, md, html, sarif")
+	fl.StringSliceVar(&f.exclude, "exclude", nil, "module names to exclude from the scan")
+	fl.BoolVar(&f.list, "list", false, "list the modules that would run for the profile and exit")
 	fl.StringVar(&f.output, "output", "", "output file (default stdout, '-' also stdout)")
 	fl.StringSliceVar(&f.modules, "modules", nil, "explicit module names to run")
 	fl.StringSliceVar(&f.extra, "extra", nil, "module extra key=value pairs (repeatable)")
@@ -86,6 +96,27 @@ func (f *scanFlags) bind(cmd *cobra.Command) {
 }
 
 func (f *scanFlags) execute(ctx context.Context, target string) error {
+	if f.list {
+		reg, err := registry.New()
+		if err != nil {
+			return err
+		}
+		mods, err := engine.Select(reg, f.profile, splitList(f.modules))
+		if err != nil {
+			return err
+		}
+		excluded := map[string]bool{}
+		for _, n := range splitList(f.exclude) {
+			excluded[n] = true
+		}
+		for _, m := range mods {
+			if excluded[m.Name()] {
+				continue
+			}
+			fmt.Printf("%s\t%s\t%s\n", m.Name(), m.Tier(), m.Mode())
+		}
+		return nil
+	}
 	tgt := models.Target{}
 	if strings.Contains(target, "/") {
 		tgt.CIDRs = []string{strings.TrimSpace(target)}
@@ -139,6 +170,27 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 	logger := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339}).
 		With().Timestamp().Logger().Level(level)
 
+	moduleNames := splitList(f.modules)
+	if len(f.exclude) > 0 {
+		excluded := map[string]bool{}
+		for _, n := range splitList(f.exclude) {
+			excluded[n] = true
+		}
+		selected, selErr := engine.Select(reg, f.profile, moduleNames)
+		if selErr != nil {
+			return selErr
+		}
+		moduleNames = moduleNames[:0]
+		for _, m := range selected {
+			if !excluded[m.Name()] {
+				moduleNames = append(moduleNames, m.Name())
+			}
+		}
+		if len(moduleNames) == 0 {
+			return errors.New("all modules were excluded")
+		}
+	}
+
 	resolvers := splitList(f.resolvers)
 	pool := resolver.New(resolver.Config{
 		Servers: resolvers,
@@ -148,13 +200,15 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 	})
 	tgt.Resolvers = resolvers
 	opts := models.Options{
-		Resolvers:   resolvers,
-		Wordlist:    wordlist,
-		Timeout:     f.timeout,
-		Concurrency: f.concurrency,
-		Profile:     f.profile,
-		Depth:       f.depth,
-		Extra:       extras,
+		Resolvers:     resolvers,
+		Wordlist:      wordlist,
+		Timeout:       f.timeout,
+		ModuleTimeout: f.moduleTimeout,
+		Rate:          f.rate,
+		Concurrency:   f.concurrency,
+		Profile:       f.profile,
+		Depth:         f.depth,
+		Extra:         extras,
 	}
 
 	res, err := engine.Run(ctx, engine.ScanRequest{
@@ -163,7 +217,7 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 		Guard:    guard,
 		Resolver: pool,
 		Options:  opts,
-		Modules:  splitList(f.modules),
+		Modules:  moduleNames,
 		Logger:   logger,
 		Registry: reg,
 	})
@@ -283,6 +337,33 @@ func newVersionCommand() *cobra.Command {
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("dnsgod %s\n", Version)
 			fmt.Printf("go %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		},
+	}
+}
+
+func newValidateCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "validate <report.json>",
+		Short: "Validate a DNSGod JSON report",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			data, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			var rep reporting.Report
+			if err := json.Unmarshal(data, &rep); err != nil {
+				return fmt.Errorf("invalid report JSON: %w", err)
+			}
+			problems := reporting.Validate(rep)
+			if len(problems) > 0 {
+				for _, p := range problems {
+					fmt.Fprintln(os.Stderr, "problem:", p)
+				}
+				return fmt.Errorf("report has %d problem(s)", len(problems))
+			}
+			fmt.Printf("report OK: %s %s, target %s, %d findings\n", rep.Tool, rep.Version, rep.Target.Domain, len(rep.Findings))
+			return nil
 		},
 	}
 }

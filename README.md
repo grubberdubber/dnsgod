@@ -8,9 +8,9 @@ framework DNS-first de enumeración, análisis de protocolo, evaluación de segu
 
 - **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`), logging estructurado (`zerolog`).
 - **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red.
-- **23 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **29 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
 - **Evidencia reproducible**: cada hallazgo incluye query, tipo, respuesta/detalle y timestamp; severidad, estado (`potential`/`verified`), CWE/CVE/RFC/ATT&CK y tags.
-- **Reporting**: terminal, JSON, JSONL, Markdown y HTML.
+- **Reporting**: terminal, JSON, JSONL, Markdown, HTML y SARIF 2.1 (para pipelines y visores de seguridad).
 - **Perfiles**: `passive`, `active`, `deep`, `attack`, `custom`.
 - **API HTTP** para automatización e integración.
 - **Tests sin red**: fixtures locales y mock del resolver (`internal/resolver/testutil`).
@@ -46,6 +46,18 @@ make build           # bin/dnsgod
 ./bin/dnsgod scan example.com --profile active --scope example.com \
   --format html --output report.html
 
+# Informe SARIF 2.1 para pipelines
+./bin/dnsgod scan example.com --profile active --scope example.com \
+  --format sarif --output report.sarif
+
+# Validar un informe JSON
+./bin/dnsgod validate report.json
+
+# Ver qué módulos se ejecutarían y excluir algunos
+./bin/dnsgod scan example.com --profile active --scope example.com --list
+./bin/dnsgod scan example.com --profile active --scope example.com \
+  --exclude enumeration.bruteforce,assessment.mail
+
 # Ejecutar un módulo concreto
 ./bin/dnsgod modules run assessment.takeover example.com \
   --scope example.com --extra subdomains=www,api,dev
@@ -70,12 +82,16 @@ make build           # bin/dnsgod
 | `--resolvers` | Resolvers a usar (`IP[:port]`) |
 | `--tcp`, `--edns0` | Transporte/EDNS0 del resolver pool |
 | `--timeout` | Timeout por query y ventana de arneses |
+| `--module-timeout` | Tiempo máximo por módulo (0 = sin límite) |
+| `--rate` | Límite global de queries por segundo entre módulos (0 = sin límite) |
 | `--concurrency` | Concurrencia (0 = default del perfil) |
 | `--wordlist` | Archivo de palabras para bruteforce/permutación |
 | `--depth` | Pista de profundidad (p.ej. límite del NSEC walk) |
 | `--modules` | Lista explícita de módulos |
+| `--exclude` | Módulos a excluir del perfil |
+| `--list` | Lista los módulos que se ejecutarían y sale |
 | `--extra k=v` | Opciones de módulo (ver docs/modules/README.md) |
-| `--format` | `terminal`, `json`, `jsonl`, `md`, `html` |
+| `--format` | `terminal`, `json`, `jsonl`, `md`, `html`, `sarif` |
 | `--output` | Archivo de salida (default stdout) |
 | `--log-level` | `debug`, `info`, `warn`, `error` |
 
@@ -91,7 +107,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/scan \
   -d '{"target":"example.com","profile":"active","scope":["example.com"],"format":"json"}'
 ```
 
-`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado.
+`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `terminal`). Acepta además `rate` (queries/s), `module_timeout_seconds` y `concurrency`.
 
 ## Arquitectura
 
@@ -105,8 +121,8 @@ internal/
   concurrency/              Fan-out acotado con rate limit opcional
   scope/                    ScopeGuard (autorización obligatoria)
   plugins/                  (reservado para plugins externos JSON-RPC)
-  reporting/                Render JSON/JSONL/MD/HTML/terminal
-  registry/                 Registro de los 23 módulos built-in
+  reporting/                Render JSON/JSONL/MD/HTML/SARIF/terminal + Validate
+  registry/                 Registro de los 29 módulos built-in
   cli/                      Comandos Cobra
 modules/
   enumeration/{passive,active,bruteforce,permutation,reverse}/
@@ -143,9 +159,9 @@ Ver la tabla completa en [docs/modules/README.md](docs/modules/README.md).
 
 | Categoría | Módulos |
 | --- | --- |
-| Enumeración | `enumeration.passive`, `enumeration.active`, `enumeration.bruteforce`, `enumeration.permutation`, `enumeration.reverse` |
-| Protocolo | `protocol.dns`, `protocol.dnssec`, `protocol.doh`, `protocol.dot`, `protocol.doq` |
-| Evaluación | `assessment.zone_transfer`, `assessment.cache_security`, `assessment.rebinding`, `assessment.spoofing`, `assessment.takeover` |
+| Enumeración | `enumeration.passive`, `enumeration.active`, `enumeration.bruteforce`, `enumeration.permutation`, `enumeration.reverse`, `enumeration.srv`, `enumeration.nsec3`, `enumeration.hygiene` |
+| Protocolo | `protocol.dns`, `protocol.dnssec`, `protocol.doh`, `protocol.dot`, `protocol.doq`, `protocol.edns` |
+| Evaluación | `assessment.zone_transfer`, `assessment.cache_security`, `assessment.rebinding`, `assessment.spoofing`, `assessment.takeover`, `assessment.dane`, `assessment.mail` |
 | Ataques | `attacks.mitm_dns`, `attacks.spoofing_sim`, `attacks.cache_poison`, `attacks.rebinding` |
 | Inteligencia | `intelligence.asn`, `intelligence.certificates`, `intelligence.cloud`, `intelligence.infrastructure` |
 
@@ -179,6 +195,12 @@ make fmt         # gofmt -s -w .
 ```
 
 CI: `.github/workflows/ci.yml` (GitHub Actions) y `.gitlab-ci.yml` (GitLab CI) ejecutan build, vet y tests con `-race`.
+
+### Roadmap de extensiones
+
+- `integrations/python/`: PoCs y experimentos de laboratorio con `scapy`/`dnspython` (opcional).
+- `internal/plugins/`: carga de plugins externos vía JSON-RPC por stdin/stdout.
+- Rust: plugin de alto rendimiento para fuerza bruta masiva (opcional).
 
 ## Licencia
 
