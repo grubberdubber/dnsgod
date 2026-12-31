@@ -2,8 +2,11 @@ package cache_snoop
 
 import (
 	"context"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
@@ -80,5 +83,81 @@ func TestCacheSnoopRequiresScope(t *testing.T) {
 		Extra: map[string]string{"resolver": "8.8.8.8:53"},
 	}); err == nil {
 		t.Fatal("expected scope error")
+	}
+}
+
+type udpExchanger struct {
+	*testutil.MockQuerier
+	client *dns.Client
+	seen   []*dns.Msg
+}
+
+func (u *udpExchanger) ExchangeTo(ctx context.Context, server string, msg *dns.Msg, network string) (*dns.Msg, error) {
+	u.seen = append(u.seen, msg.Copy())
+	c := u.client
+	if c == nil {
+		c = &dns.Client{Timeout: time.Second}
+	}
+	resp, _, err := c.ExchangeContext(ctx, msg, server)
+	return resp, err
+}
+
+func TestCacheSnoopRealUDPServer(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var rdZeroSeen atomic.Bool
+	srv := &dns.Server{
+		PacketConn: pc,
+		Net:        "udp",
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			if len(r.Question) == 0 {
+				return
+			}
+			q := r.Question[0]
+			if !r.RecursionDesired && q.Name == "www.example.com." && q.Qtype == dns.TypeA {
+				rdZeroSeen.Store(true)
+				_ = w.WriteMsg(testutil.Reply(r, testutil.A("www.example.com", "203.0.113.10", 60)))
+				return
+			}
+			_ = w.WriteMsg(testutil.NXDomain(r))
+		}),
+	}
+	go func() { _ = srv.ActivateAndServe() }()
+	defer srv.Shutdown()
+
+	addr := pc.LocalAddr().String()
+	ex := &udpExchanger{MockQuerier: &testutil.MockQuerier{}, client: &dns.Client{Timeout: time.Second}}
+	g, err := scope.New([]string{"example.com"}, []string{"127.0.0.1/32"}, true)
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	ctx := core.WithDeps(context.Background(), core.Deps{Resolver: ex, Guard: g, Log: zerolog.Nop()})
+	res, err := New().Run(ctx, models.Target{Domain: "example.com"}, models.Options{
+		Extra: map[string]string{"resolver": addr, "snoop_names": "www|api"},
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !rdZeroSeen.Load() {
+		t.Error("DNS server did not receive any RD=0 query")
+	}
+	found := false
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, "cache snooping") && f.Severity == models.SeverityMedium && f.Status == "verified" {
+			found = true
+			if !strings.Contains(f.Description, "203.0.113.10") && len(f.Evidence) == 0 {
+				t.Errorf("missing evidence: %+v", f)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected verified Medium finding, got %+v", res.Findings)
+	}
+	for _, m := range ex.seen {
+		if m.RecursionDesired {
+			t.Errorf("query %s set RD=1, want RD=0", m.Question[0].Name)
+		}
 	}
 }

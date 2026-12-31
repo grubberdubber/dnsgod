@@ -171,3 +171,6 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 
 - `assessment.zone_transfer`: prueba AXFR contra los NS por IPv4 e IPv6; acepta `--extra port=N` para laboratorio y registra el puerto en los resultados.
 - `assessment.mail`: añade aviso bajo si el SPF no tiene mecanismo `all` (salvo `redirect=`), y acepta selectores DKIM separados por `|` para evitar el corte por comas del CLI.
+
+- `assessment.cache_snoop` y `protocol.server_fingerprint`: validan el puerto de `--resolver`, resuelven nombres de servidor por A y AAAA, y en fingerprint cada sonda tiene su propio tiempo límite.
+- CLI `dnsgod modules list`: separa cada módulo con una línea en blanco para facilitar la lectura.

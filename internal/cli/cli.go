@@ -631,7 +631,10 @@ Examples:
 			}
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "NAME\tCATEGORY\tTIER\tMODE\tDESCRIPTION")
-			for _, r := range rows {
+			for i, r := range rows {
+				if i > 0 {
+					fmt.Fprintln(w)
+				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Category, r.Tier, r.Mode, r.Description)
 			}
 			return w.Flush()

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,17 +205,32 @@ func collectServers(ctx context.Context, deps core.Deps, domain string, opts mod
 		if err != nil {
 			host, port = spec, "53"
 		}
-		if ip := net.ParseIP(host); ip == nil {
-			ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeA)
-			if qerr != nil {
-				continue
-			}
-			for _, rr := range ans {
-				if a, ok := rr.(*dns.A); ok {
-					host = a.A.String()
+		if pnum, perr := strconv.Atoi(port); perr != nil || pnum < 1 || pnum > 65535 {
+			continue
+		}
+		if net.ParseIP(host) == nil {
+			resolved := ""
+			for _, qt := range []uint16{dns.TypeA, dns.TypeAAAA} {
+				ans, qerr := deps.Resolver.Query(ctx, host, qt)
+				if qerr != nil {
+					continue
+				}
+				for _, rr := range ans {
+					switch v := rr.(type) {
+					case *dns.A:
+						resolved = v.A.String()
+					case *dns.AAAA:
+						resolved = v.AAAA.String()
+					}
+					if resolved != "" {
+						break
+					}
+				}
+				if resolved != "" {
 					break
 				}
 			}
+			host = resolved
 		}
 		if net.ParseIP(host) == nil {
 			continue

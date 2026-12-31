@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -145,17 +146,21 @@ func fingerprintServer(ctx context.Context, ex serverExchanger, addr, domain str
 		"tcp_ok":              false,
 		"udp_ok":              false,
 	}
-	qctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	probe := func(msg *dns.Msg, network string) (*dns.Msg, error) {
+		pctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return ex.ExchangeTo(pctx, addr, msg, network)
+	}
 
-	// CHAOS identity probes.
-	if v, err := chaosTXT(qctx, ex, addr, "version.bind."); err == nil {
+	// CHAOS identity probes: one timeout per probe so one silent name does not
+	// starve the remaining checks.
+	if v, err := chaosTXT(ctx, ex, addr, "version.bind.", timeout); err == nil {
 		r["version"] = v
 	}
-	if v, err := chaosTXT(qctx, ex, addr, "hostname.bind."); err == nil {
+	if v, err := chaosTXT(ctx, ex, addr, "hostname.bind.", timeout); err == nil {
 		r["hostname"] = v
 	}
-	if v, err := chaosTXT(qctx, ex, addr, "id.server."); err == nil {
+	if v, err := chaosTXT(ctx, ex, addr, "id.server.", timeout); err == nil {
 		r["server_id"] = v
 	}
 
@@ -167,7 +172,7 @@ func fingerprintServer(ctx context.Context, ex serverExchanger, addr, domain str
 	opt.SetUDPSize(1232)
 	opt.Option = append(opt.Option, &dns.EDNS0_NSID{Code: dns.EDNS0NSID})
 	nsidMsg.Extra = append(nsidMsg.Extra, opt)
-	if resp, err := ex.ExchangeTo(qctx, addr, nsidMsg, "udp"); err == nil && resp != nil {
+	if resp, err := probe(nsidMsg, "udp"); err == nil && resp != nil {
 		r["udp_ok"] = true
 		if ropt := resp.IsEdns0(); ropt != nil {
 			for _, o := range ropt.Option {
@@ -191,7 +196,7 @@ func fingerprintServer(ctx context.Context, ex serverExchanger, addr, domain str
 	opt1.SetUDPSize(1232)
 	opt1.SetVersion(1)
 	edns1.Extra = append(edns1.Extra, opt1)
-	if resp, err := ex.ExchangeTo(qctx, addr, edns1, "udp"); err == nil && resp != nil {
+	if resp, err := probe(edns1, "udp"); err == nil && resp != nil {
 		name := dns.RcodeToString[resp.Rcode]
 		if resp.Rcode == dns.RcodeBadVers {
 			name = "BADVERS"
@@ -206,18 +211,20 @@ func fingerprintServer(ctx context.Context, ex serverExchanger, addr, domain str
 	tcpMsg := new(dns.Msg)
 	tcpMsg.SetQuestion(dns.Fqdn(domain), dns.TypeA)
 	tcpMsg.RecursionDesired = true
-	if resp, err := ex.ExchangeTo(qctx, addr, tcpMsg, "tcp"); err == nil && resp != nil {
+	if resp, err := probe(tcpMsg, "tcp"); err == nil && resp != nil {
 		r["tcp_ok"] = true
 	}
 	return r
 }
 
-func chaosTXT(ctx context.Context, ex serverExchanger, addr, name string) (string, error) {
+func chaosTXT(ctx context.Context, ex serverExchanger, addr, name string, timeout time.Duration) (string, error) {
 	msg := new(dns.Msg)
 	msg.Id = dns.Id()
 	msg.RecursionDesired = false
 	msg.Question = []dns.Question{{Name: name, Qtype: dns.TypeTXT, Qclass: dns.ClassCHAOS}}
-	resp, err := ex.ExchangeTo(ctx, addr, msg, "udp")
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := ex.ExchangeTo(pctx, addr, msg, "udp")
 	if err != nil || resp == nil {
 		if err != nil {
 			return "", err
@@ -248,17 +255,32 @@ func collectServers(ctx context.Context, deps core.Deps, domain string, opts mod
 		if err != nil {
 			host, port = spec, "53"
 		}
-		if ip := net.ParseIP(host); ip == nil {
-			ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeA)
-			if qerr != nil {
-				continue
-			}
-			for _, rr := range ans {
-				if a, ok := rr.(*dns.A); ok {
-					host = a.A.String()
+		if pnum, perr := strconv.Atoi(port); perr != nil || pnum < 1 || pnum > 65535 {
+			continue
+		}
+		if net.ParseIP(host) == nil {
+			resolved := ""
+			for _, qt := range []uint16{dns.TypeA, dns.TypeAAAA} {
+				ans, qerr := deps.Resolver.Query(ctx, host, qt)
+				if qerr != nil {
+					continue
+				}
+				for _, rr := range ans {
+					switch v := rr.(type) {
+					case *dns.A:
+						resolved = v.A.String()
+					case *dns.AAAA:
+						resolved = v.AAAA.String()
+					}
+					if resolved != "" {
+						break
+					}
+				}
+				if resolved != "" {
 					break
 				}
 			}
+			host = resolved
 		}
 		if net.ParseIP(host) == nil {
 			continue
