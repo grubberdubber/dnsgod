@@ -19,6 +19,8 @@ import (
 	assessRebinding "github.com/grubberdubber/dnsgod/modules/assessment/rebinding"
 	assessRegistrar "github.com/grubberdubber/dnsgod/modules/assessment/registrar"
 	assessResolverBench "github.com/grubberdubber/dnsgod/modules/assessment/resolver_bench"
+	assessSOAHygiene "github.com/grubberdubber/dnsgod/modules/assessment/soa_hygiene"
+	assessSPFChain "github.com/grubberdubber/dnsgod/modules/assessment/spf_chain"
 	assessSpoofing "github.com/grubberdubber/dnsgod/modules/assessment/spoofing"
 	assessTakeover "github.com/grubberdubber/dnsgod/modules/assessment/takeover"
 	assessZoneTransfer "github.com/grubberdubber/dnsgod/modules/assessment/zone_transfer"
@@ -100,6 +102,8 @@ func New() (*core.Registry, error) {
 		assessDKIM.New(),
 		assessDNSSECHygiene.New(),
 		assessResolverBench.New(),
+		assessSOAHygiene.New(),
+		assessSPFChain.New(),
 		assessRegistrar.New(),
 		assessSpoofing.New(),
 		assessTakeover.New(),

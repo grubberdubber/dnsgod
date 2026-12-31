@@ -174,3 +174,8 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 
 - `assessment.cache_snoop` y `protocol.server_fingerprint`: validan el puerto de `--resolver`, resuelven nombres de servidor por A y AAAA, y en fingerprint cada sonda tiene su propio tiempo límite.
 - CLI `dnsgod modules list`: separa cada módulo con una línea en blanco para facilitar la lectura.
+
+## SPF recursivo y salud de SOA
+
+- `assessment.spf_chain` (activo, assessment): sigue `include:` y `redirect=` dentro de scope, cuenta lookups DNS recursivos (límite 10 de RFC 7208), detecta bucles, destinos sin SPF, profundidad excesiva y múltiples registros SPF. Los destinos fuera de scope no se consultan y se listan en `outside_scope`.
+- `assessment.soa_hygiene` (activo, assessment): valida temporizadores SOA (cero, retry >= refresh, expire < refresh+retry, minimum > 24 h), MNAME vacío o que no resuelve, y RNAME vacío. Si MNAME está fuera de scope no se resuelve y se emite un aviso.
