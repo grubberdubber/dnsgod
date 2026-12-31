@@ -120,15 +120,23 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		"cnames":         cnames,
 	}
 
-	if !isWildcard {
-		ev := utilities.Evidence("random labels under "+domain, "A/AAAA/CNAME", "no answer for any probe")
-		if len(probeNames) > 0 {
-			ev = utilities.Evidence(probeNames[0], "A", "no address record")
+	probeEvidence := func() []models.Evidence {
+		ev := make([]models.Evidence, 0, len(probeNames))
+		for _, name := range probeNames {
+			resp := strings.Join(responses[name], ", ")
+			if resp == "" {
+				resp = "no A/AAAA/CNAME answer"
+			}
+			ev = append(ev, utilities.Evidence(name, "A/AAAA/CNAME", resp))
 		}
+		return ev
+	}
+
+	if !isWildcard {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"No wildcard DNS response detected",
 			fmt.Sprintf("Random labels under %s did not resolve. Enumeration and takeover results are not masked by a catch-all record.", domain)).
-			WithEvidence(ev).
+			WithEvidence(probeEvidence()...).
 			WithTag("wildcard", "enumeration"))
 		return utilities.Result(m.Name(), target, started, findings, data), nil
 	}
@@ -144,7 +152,9 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		"Wildcard DNS response detected",
 		fmt.Sprintf("%d of %d random labels under %s resolved (%s). A catch-all wildcard can mask subdomain takeovers and produce false positives in enumeration; filter results against the wildcard signature.",
 			resolved, len(probeNames), domain, firstResp)).
-		WithEvidence(utilities.Evidence(probeNames[0], "A/AAAA/CNAME", firstResp)).
+		WithEvidence(probeEvidence()...).
+		WithOccurrences(resolved).
+		WithStatus("observed").WithConfidence(models.ConfidenceHigh).
 		WithReference("CWE-1006").WithTag("wildcard", "enumeration"))
 
 	var special []string

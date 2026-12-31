@@ -69,6 +69,13 @@ func TestWildcardPrivateCatchAll(t *testing.T) {
 	}
 	if f := hasTitle(res, "Wildcard DNS response detected"); f == nil || f.Severity != models.SeverityMedium {
 		t.Errorf("expected medium wildcard finding, got %+v", res.Findings)
+	} else {
+		if f.Occurrences != 3 {
+			t.Errorf("wildcard occurrences = %d, want 3", f.Occurrences)
+		}
+		if len(f.Evidence) != 3 {
+			t.Errorf("wildcard evidence entries = %d, want 3 probes listed", len(f.Evidence))
+		}
 	}
 	if f := hasTitle(res, "private or special IP"); f == nil || f.Severity != models.SeverityHigh {
 		t.Errorf("expected high private wildcard finding, got %+v", res.Findings)

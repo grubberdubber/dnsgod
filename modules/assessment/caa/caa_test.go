@@ -112,3 +112,14 @@ func TestCAANoIssueTag(t *testing.T) {
 		t.Errorf("expected medium no-issue finding, got %+v", res.Findings)
 	}
 }
+
+func TestCAAQueryErrorIsNotReportedAsMissing(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.FailHandler(context.DeadlineExceeded)}
+	res, err := (&Module{}).Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err == nil {
+		t.Fatalf("expected query error, got result %+v", res)
+	}
+	if hasTitle(res, "CAA record missing") != nil {
+		t.Errorf("query failure must not create a missing-CAA finding: %+v", res.Findings)
+	}
+}

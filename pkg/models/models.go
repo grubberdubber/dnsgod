@@ -3,6 +3,7 @@
 package models
 
 import (
+	"net"
 	"strings"
 	"time"
 )
@@ -96,6 +97,48 @@ const (
 	ConfidenceHigh   Confidence = "high"
 )
 
+// VerificationStatus describes how strongly a finding's condition was
+// confirmed. It is kept separate from severity (potential impact) and
+// confidence (certainty in the observation).
+type VerificationStatus string
+
+const (
+	StatusObserved      VerificationStatus = "observed"
+	StatusPotential     VerificationStatus = "potential"
+	StatusVerified      VerificationStatus = "verified"
+	StatusInconclusive  VerificationStatus = "inconclusive"
+	StatusNotApplicable VerificationStatus = "not_applicable"
+	// Legacy alias kept for backwards-compatible reports.
+	StatusNotVulnerable VerificationStatus = "not vulnerable"
+)
+
+// NormalizeStatus returns the canonical lowercase form of a verification
+// status, accepting common spelling variants (for example NOT_APPLICABLE).
+func NormalizeStatus(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "-", "_")
+	s = strings.Join(strings.Fields(s), " ")
+	switch s {
+	case "not applicable", "not_applicable", "n/a", "na":
+		return string(StatusNotApplicable)
+	case "not vulnerable", "not_vulnerable":
+		return string(StatusNotVulnerable)
+	default:
+		return s
+	}
+}
+
+// ValidStatus reports whether s is a recognized verification status.
+func ValidStatus(s string) bool {
+	switch NormalizeStatus(s) {
+	case string(StatusObserved), string(StatusPotential), string(StatusVerified),
+		string(StatusInconclusive), string(StatusNotApplicable), string(StatusNotVulnerable):
+		return true
+	default:
+		return false
+	}
+}
+
 // SeverityRank returns a numeric rank for ordering.
 func SeverityRank(s Severity) int {
 	switch s {
@@ -175,11 +218,13 @@ type Evidence struct {
 // Finding is a single security-relevant observation.
 type Finding struct {
 	ID             string         `json:"id"`
+	Fingerprint    string         `json:"fingerprint,omitempty"`
 	Title          string         `json:"title"`
 	Module         string         `json:"module"`
 	Category       Category       `json:"category"`
 	Severity       Severity       `json:"severity"`
 	Description    string         `json:"description"`
+	Impact         string         `json:"impact,omitempty"`
 	Target         string         `json:"target"`
 	AffectedAsset  string         `json:"affected_asset,omitempty"`
 	AssetType      string         `json:"asset_type,omitempty"`
@@ -195,20 +240,97 @@ type Finding struct {
 	Reproduction   string         `json:"reproduction,omitempty"`
 	Tags           []string       `json:"tags,omitempty"`
 	Timestamp      time.Time      `json:"timestamp"`
+	FirstSeen      time.Time      `json:"first_seen,omitzero"`
+	LastSeen       time.Time      `json:"last_seen,omitzero"`
 }
 
-// NewFinding builds a finding with a deterministic slug identifier.
+// CanonicalFingerprint returns the stable identity key for a finding title and
+// affected asset. It is intentionally independent of the originating module so
+// equivalent findings from different modules deduplicate together.
+func CanonicalFingerprint(title, asset string) string {
+	title = strings.Join(strings.Fields(strings.ToLower(title)), " ")
+	asset = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(asset)), ".")
+	return title + "|" + asset
+}
+
+// Canonicalize fills derived identity/asset/timestamp fields. It is safe to
+// call on every finding before aggregation or reporting.
+func (f Finding) Canonicalize() Finding {
+	if f.Timestamp.IsZero() {
+		f.Timestamp = time.Now().UTC()
+	} else {
+		f.Timestamp = f.Timestamp.UTC()
+	}
+	if f.AffectedAsset == "" {
+		f.AffectedAsset = f.Target
+	}
+	if f.AssetType == "" {
+		if net.ParseIP(f.AffectedAsset) != nil {
+			f.AssetType = "ip"
+		} else {
+			f.AssetType = "domain"
+		}
+	}
+	if len(f.Sources) == 0 && f.Module != "" {
+		f.Sources = []string{f.Module}
+	}
+	if f.Status != "" {
+		f.Status = NormalizeStatus(f.Status)
+	}
+	if f.Occurrences <= 0 {
+		f.Occurrences = 1
+	}
+	f.Fingerprint = CanonicalFingerprint(f.Title, f.AffectedAsset)
+	first, last := f.FirstSeen, f.LastSeen
+	if first.IsZero() {
+		first = f.Timestamp
+	}
+	if last.IsZero() {
+		last = f.Timestamp
+	}
+	for _, ev := range f.Evidence {
+		if ev.ObservedAt.IsZero() {
+			continue
+		}
+		at := ev.ObservedAt.UTC()
+		if at.Before(first) {
+			first = at
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	if last.Before(first) {
+		last = first
+	}
+	f.FirstSeen = first.UTC()
+	f.LastSeen = last.UTC()
+	return f
+}
+
+// NewFinding builds a finding with a deterministic slug identifier and
+// canonical identity fields.
 func NewFinding(module string, cat Category, sev Severity, target, title, desc string) Finding {
+	now := time.Now().UTC()
 	return Finding{
 		ID:          module + "-" + slug(title),
+		Fingerprint: CanonicalFingerprint(title, target),
 		Title:       title,
 		Module:      module,
 		Category:    cat,
 		Severity:    sev,
 		Description: desc,
 		Target:      target,
-		Timestamp:   time.Now().UTC(),
+		Timestamp:   now,
+		FirstSeen:   now,
+		LastSeen:    now,
 	}
+}
+
+// WithImpact sets the business/technical impact statement.
+func (f Finding) WithImpact(impact string) Finding {
+	f.Impact = impact
+	return f
 }
 
 // WithEvidence appends evidence to a finding.
@@ -234,9 +356,16 @@ func (f Finding) WithTag(tags ...string) Finding {
 	return f
 }
 
-// WithStatus sets the verification status (e.g. observed, potential, verified).
+// WithStatus sets the verification status (e.g. observed, potential, verified,
+// inconclusive, not_applicable).
 func (f Finding) WithStatus(status string) Finding {
-	f.Status = status
+	f.Status = NormalizeStatus(status)
+	return f
+}
+
+// WithOccurrences sets the number of observations merged into the finding.
+func (f Finding) WithOccurrences(n int) Finding {
+	f.Occurrences = n
 	return f
 }
 
@@ -249,6 +378,9 @@ func (f Finding) WithConfidence(c Confidence) Finding {
 // WithAsset sets the affected asset (defaults to Target when omitted).
 func (f Finding) WithAsset(asset string) Finding {
 	f.AffectedAsset = asset
+	if f.Fingerprint != "" || asset != "" {
+		f.Fingerprint = CanonicalFingerprint(f.Title, asset)
+	}
 	return f
 }
 
@@ -284,6 +416,7 @@ type Result struct {
 	Target     Target         `json:"target"`
 	Findings   []Finding      `json:"findings"`
 	Data       map[string]any `json:"data,omitempty"`
+	Warnings   []string       `json:"warnings,omitempty"`
 	StartedAt  time.Time      `json:"started_at"`
 	FinishedAt time.Time      `json:"finished_at"`
 	Duration   time.Duration  `json:"duration_ns"`

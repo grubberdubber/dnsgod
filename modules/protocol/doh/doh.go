@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -68,13 +67,12 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	findings := []models.Finding{}
 	results := []map[string]any{}
 	timeout := opts.TimeoutOrDefault()
-	client := &http.Client{Timeout: timeout}
 
 	for _, endpoint := range endpoints {
 		if err := ctx.Err(); err != nil {
 			break
 		}
-		res := probe(ctx, client, endpoint, domain)
+		res := probe(ctx, timeout, endpoint, domain)
 		results = append(results, res)
 		if ok, _ := res["ok"].(bool); !ok {
 			continue
@@ -102,10 +100,11 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	return utilities.Result(m.Name(), target, started, findings, data), nil
 }
 
-func probe(ctx context.Context, client *http.Client, endpoint, domain string) map[string]any {
+func probe(ctx context.Context, timeout time.Duration, endpoint, domain string) map[string]any {
 	res := map[string]any{"endpoint": endpoint, "ok": false}
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), dns.TypeA)
+	msg.Id = 0 // RFC 8484: ID 0 keeps GET requests cache-friendly.
 	msg.RecursionDesired = true
 	msg.SetEdns0(1232, true)
 	raw, err := msg.Pack()
@@ -121,38 +120,49 @@ func probe(ctx context.Context, client *http.Client, endpoint, domain string) ma
 	if strings.Contains(endpoint, "?") {
 		sep = "&"
 	}
-	url := endpoint + sep + "dns=" + base64.RawURLEncoding.EncodeToString(raw)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	queryURL := endpoint + sep + "dns=" + base64.RawURLEncoding.EncodeToString(raw)
+	httpRes, err := utilities.HTTPGet(ctx, queryURL, utilities.HTTPOptions{
+		Timeout:  timeout,
+		Attempts: 2,
+		MaxBytes: 64 << 10,
+		Headers:  map[string]string{"Accept": "application/dns-message"},
+	})
 	if err != nil {
 		res["error"] = err.Error()
 		return res
 	}
-	req.Header.Set("Accept", "application/dns-message")
-	req.Header.Set("User-Agent", "DNSGod/1.0")
-	resp, err := client.Do(req)
-	if err != nil {
-		res["error"] = err.Error()
-		return res
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		res["error"] = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		return res
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil {
-		res["error"] = err.Error()
+	if httpRes.StatusCode != http.StatusOK {
+		res["error"] = fmt.Sprintf("HTTP %d", httpRes.StatusCode)
 		return res
 	}
 	answer := new(dns.Msg)
-	if err := answer.Unpack(body); err != nil {
+	if err := answer.Unpack(httpRes.Body); err != nil {
 		res["error"] = "invalid DNS message: " + err.Error()
+		return res
+	}
+	if err := validateDoHAnswer(msg, answer); err != nil {
+		res["error"] = err.Error()
 		return res
 	}
 	res["ok"] = true
 	res["rcode"] = dns.RcodeToString[answer.Rcode]
 	res["ad"] = answer.AuthenticatedData
 	res["answers"] = utilities.RRsString(answer.Answer)
-	res["content_type"] = resp.Header.Get("Content-Type")
+	res["content_type"] = httpRes.Header.Get("Content-Type")
 	return res
+}
+
+func validateDoHAnswer(req, answer *dns.Msg) error {
+	if answer.Id != req.Id {
+		return fmt.Errorf("DNS response ID mismatch: sent %d, got %d", req.Id, answer.Id)
+	}
+	if len(req.Question) != 1 || len(answer.Question) != 1 {
+		return fmt.Errorf("DNS response question count mismatch")
+	}
+	q, r := req.Question[0], answer.Question[0]
+	if !strings.EqualFold(q.Name, r.Name) || q.Qtype != r.Qtype || q.Qclass != r.Qclass {
+		return fmt.Errorf("DNS response question mismatch: asked %s %s, got %s %s",
+			q.Name, dns.TypeToString[q.Qtype], r.Name, dns.TypeToString[r.Qtype])
+	}
+	return nil
 }

@@ -69,7 +69,7 @@ func TestRenderTerminalDisplayFilterLimitGroupingAndEvidence(t *testing.T) {
 	if strings.Contains(string(out), "SRV target does not resolve") {
 		t.Errorf("display filter must hide low finding:\n%s", out)
 	}
-	if !strings.Contains(string(out), "Findings: 3") || !strings.Contains(string(out), "low 1") {
+	if !strings.Contains(string(out), "Findings: 3") || !strings.Contains(string(out), "LOW 1") {
 		t.Errorf("summary must stay unfiltered:\n%s", out)
 	}
 
@@ -91,7 +91,7 @@ func TestRenderTerminalDisplayFilterLimitGroupingAndEvidence(t *testing.T) {
 		t.Fatalf("render group: %v", err)
 	}
 	s := string(out)
-	if !strings.Contains(s, "Affected assets: 2") || !strings.Contains(s, "Examples: mail.example.com, dev.example.com") {
+	if !strings.Contains(s, "Affected assets: 2") || !strings.Contains(s, "Examples: dev.example.com, mail.example.com") {
 		t.Errorf("grouped assets missing:\n%s", s)
 	}
 	if strings.Count(s, "SPF allows all senders") != 1 {
@@ -156,5 +156,167 @@ func TestRenderTerminalSectionsAndFindingIdentity(t *testing.T) {
 	quiet, _ := RenderWithOptions(rep, "terminal", RenderOptions{Quiet: true})
 	if strings.Contains(string(quiet), "SECURITY FINDINGS") || strings.Contains(string(quiet), "Breakdown:") {
 		t.Errorf("quiet output must not show sections or summary:\n%s", quiet)
+	}
+}
+
+func TestRenderTerminalDiscoveredAssetsAndDetails(t *testing.T) {
+	f := models.NewFinding("enumeration.passive", models.CategoryEnumeration, models.SeverityInfo, "example.com",
+		"Passive subdomains discovered via CT logs", "3 unique hostname(s) found in CT logs.").
+		WithStatus("observed").WithConfidence(models.ConfidenceHigh).
+		WithEvidence(models.Evidence{Query: "crt.sh ?q=%.example.com", Type: "CT", Response: "a.example.com, b.example.com"}).
+		WithRemediation("Review exposed hostnames.").WithReference("CWE-200").
+		WithClassification(models.ClassificationInventory).WithAssetType("domain")
+	rep := Build(engine.ScanResult{
+		Target:   models.Target{Domain: "example.com"},
+		Profile:  "active",
+		Findings: []models.Finding{f},
+		ModuleResults: []models.Result{
+			{
+				Module:   "enumeration.passive",
+				Findings: []models.Finding{f},
+				Data: map[string]any{
+					"source":     "crt.sh",
+					"subdomains": []string{"a.example.com", "b.example.com", "api.example.com"},
+				},
+			},
+			{
+				Module: "intelligence.asn",
+				Data: map[string]any{
+					"asn_map": []map[string]any{
+						{"ip": "203.0.113.10", "asn": "60068", "prefix": "203.0.113.0/24", "org": "Example Hosting"},
+					},
+				},
+			},
+		},
+	}, "dnsgod", "test")
+
+	out, err := Render(rep, "terminal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "AFFECTED ASSETS (1)") || !strings.Contains(s, "example.com") || !strings.Contains(s, "[INFO 1]") {
+		t.Errorf("affected assets section missing:\n%s", s)
+	}
+	if !strings.Contains(s, "DISCOVERED DOMAINS & HOSTS (3)") {
+		t.Errorf("discovered hosts section missing:\n%s", s)
+	}
+	for _, host := range []string{"api.example.com", "b.example.com"} {
+		if !strings.Contains(s, "  "+host) {
+			t.Errorf("host %s missing from terminal output:\n%s", host, s)
+		}
+	}
+	if strings.Contains(s, "description:") || strings.Contains(s, "MODULE DETAILS") {
+		t.Errorf("default terminal must stay compact:\n%s", s)
+	}
+
+	detailed, err := RenderWithOptions(rep, "terminal", RenderOptions{ShowDetails: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := string(detailed)
+	for _, want := range []string{
+		"id: enumeration.passive-passive-subdomains-discovered-via-ct-logs",
+		"description: 3 unique hostname(s) found in CT logs.",
+		"evidence: [CT] q=crt.sh ?q=%.example.com r=a.example.com, b.example.com",
+		"remediation: Review exposed hostnames.",
+		"references: CWE-200",
+		"NETWORK PREFIXES (1)",
+		"203.0.113.0/24",
+		"IP ADDRESSES (1)",
+		"203.0.113.10",
+		"MODULE DETAILS",
+		"source: crt.sh",
+		"AS60068 203.0.113.0/24 (Example Hosting): 203.0.113.10",
+	} {
+		if !strings.Contains(ds, want) {
+			t.Errorf("detailed output missing %q:\n%s", want, ds)
+		}
+	}
+
+	quiet, _ := RenderWithOptions(rep, "terminal", RenderOptions{Quiet: true})
+	if strings.Contains(string(quiet), "DISCOVERED DOMAINS") || strings.Contains(string(quiet), "MODULE DETAILS") {
+		t.Errorf("quiet output must remain findings only:\n%s", quiet)
+	}
+}
+
+func TestRenderTerminalAffectedAssetsSortingAndCleanStatus(t *testing.T) {
+	low := models.NewFinding("enumeration.records", models.CategoryEnumeration, models.SeverityLow, "example.com",
+		"Low finding", "desc").WithAsset("low.example.com").WithAssetType("subdomain")
+	high := models.NewFinding("assessment.takeover", models.CategoryAssessment, models.SeverityHigh, "example.com",
+		"High finding", "desc").WithAsset("high.example.com").WithAssetType("subdomain").
+		WithStatus("verified")
+	high.Reproduction = "curl -s https://high.example.com"
+	high2 := models.NewFinding("assessment.mail", models.CategoryAssessment, models.SeverityHigh, "example.com",
+		"Second high finding", "desc").WithAsset("high.example.com").WithAssetType("subdomain")
+	rep := Build(engine.ScanResult{
+		Target:   models.Target{Domain: "example.com"},
+		Profile:  "active",
+		Findings: []models.Finding{low, high, high2},
+		ModuleResults: []models.Result{
+			{Module: "enumeration.passive", Data: map[string]any{
+				"subdomains": []string{"high.example.com", "other.example.com"},
+			}},
+		},
+	}, "dnsgod", "test")
+
+	plain, err := Render(rep, "terminal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "UNSPECIFIED") {
+		t.Errorf("missing status must not print UNSPECIFIED placeholder:\n%s", plain)
+	}
+	if !strings.Contains(string(plain), "[HIGH] [VERIFIED] assessment.takeover | high.example.com | High finding") {
+		t.Errorf("finding line with status malformed:\n%s", plain)
+	}
+	if strings.Index(string(plain), "High finding") > strings.Index(string(plain), "Low finding") {
+		t.Errorf("findings must be ordered by severity:\n%s", plain)
+	}
+
+	// Findings are sorted by severity even though low was discovered first;
+	// --max-console-findings must keep the high-severity findings.
+	out, err := RenderWithOptions(rep, "terminal", RenderOptions{MaxFindings: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "High finding") && !strings.Contains(s, "Second high finding") {
+		t.Errorf("severity sorting should keep a high finding with limit 1:\n%s", s)
+	}
+	if strings.Contains(s, "Low finding") {
+		t.Errorf("limit must hide the low finding:\n%s", s)
+	}
+
+	full, err := RenderWithOptions(rep, "terminal", RenderOptions{ShowDetails: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := string(full)
+	if !strings.Contains(fs, "AFFECTED ASSETS (2)") {
+		t.Errorf("affected assets count missing:\n%s", fs)
+	}
+	// high.example.com has 2 high findings, so it sorts before low.example.com.
+	assetSection := fs[strings.Index(fs, "AFFECTED ASSETS"):]
+	hiPos := strings.Index(assetSection, "high.example.com")
+	loPos := strings.Index(assetSection, "low.example.com")
+	if hiPos < 0 || loPos < 0 || hiPos > loPos {
+		t.Errorf("affected assets should be ordered by severity:\n%s", fs)
+	}
+	if !strings.Contains(fs, "[HIGH 2]") {
+		t.Errorf("affected asset severity counts missing:\n%s", fs)
+	}
+	if !strings.Contains(fs, "reproduction: curl -s https://high.example.com") {
+		t.Errorf("reproduction detail missing:\n%s", fs)
+	}
+	// Affected hosts must not be repeated in the discovered inventory.
+	if strings.Contains(fs, "DISCOVERED DOMAINS & HOSTS (2)") {
+		t.Errorf("affected host should be excluded from discovered hosts:\n%s", fs)
+	}
+	if !strings.Contains(fs, "DISCOVERED DOMAINS & HOSTS (1)") || !strings.Contains(fs, "other.example.com") {
+		t.Errorf("discovered hosts inventory wrong:\n%s", fs)
+	}
+	if !strings.Contains(fs, "HIGH 2") {
+		t.Errorf("summary severity should be uppercase:\n%s", fs)
 	}
 }

@@ -3,7 +3,6 @@ package utilities
 
 import (
 	"encoding/json"
-	"net"
 	"strings"
 	"time"
 
@@ -26,16 +25,7 @@ func Result(module string, target models.Target, started time.Time, findings []m
 				findings[i].AffectedAsset = target.Domain
 			}
 		}
-		if findings[i].AssetType == "" {
-			if net.ParseIP(findings[i].AffectedAsset) != nil {
-				findings[i].AssetType = "ip"
-			} else {
-				findings[i].AssetType = "domain"
-			}
-		}
-		if len(findings[i].Sources) == 0 && findings[i].Module != "" {
-			findings[i].Sources = []string{findings[i].Module}
-		}
+		findings[i] = findings[i].Canonicalize()
 	}
 	return models.Result{
 		Module:     module,

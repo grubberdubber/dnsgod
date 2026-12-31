@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -64,6 +65,9 @@ Quick examples (short flags, nmap-style):
   dnsgod scan example.com -p deep -s example.com -w dictionaries/subdomains.txt -f html -o report.html
   dnsgod scan example.com -p active -s example.com --min-severity medium --fail-on high
   dnsgod modules list -C assessment
+  dnsgod query example.com A -s example.com --dnssec --trace
+  dnsgod typosquat example.com --resolve -s example.com
+  dnsgod resolve --list hosts.txt -s example.com
   dnsgod presets`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -80,6 +84,9 @@ Quick examples (short flags, nmap-style):
 	root.AddCommand(newFindingsCommand())
 	root.AddCommand(newDoctorCommand())
 	root.AddCommand(newDiffCommand())
+	root.AddCommand(newQueryCommand())
+	root.AddCommand(newTyposquatCommand())
+	root.AddCommand(newResolveCommand())
 	return root
 }
 
@@ -142,8 +149,10 @@ type scanFlags struct {
 	maxConsole    int
 	groupBy       string
 	showEvidence  bool
+	showDetails   bool
 	progress      string
 	noProgress    bool
+	stream        bool
 }
 
 func (f *scanFlags) bind(cmd *cobra.Command) {
@@ -181,8 +190,10 @@ func (f *scanFlags) bind(cmd *cobra.Command) {
 	fl.IntVar(&f.maxConsole, "max-console-findings", 0, "max finding lines/groups shown in terminal (0 = unlimited; report unchanged)")
 	fl.StringVar(&f.groupBy, "group-by", "", "group terminal findings: type or severity (default: flat one-line findings)")
 	fl.BoolVar(&f.showEvidence, "show-evidence", false, "show a short evidence line under each terminal finding")
+	fl.BoolVar(&f.showDetails, "details", false, "expand terminal findings with description, evidence, remediation and module details")
 	fl.StringVar(&f.progress, "progress", "auto", "progress display on stderr: auto (TTY only), always, never")
 	fl.BoolVar(&f.noProgress, "no-progress", false, "disable the progress display")
+	fl.BoolVar(&f.stream, "stream", false, "stream JSONL findings as modules complete (requires -f jsonl)")
 }
 
 func (f *scanFlags) selection() engine.Selection {
@@ -240,6 +251,13 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 	}
 	if progressMode != "auto" && progressMode != "always" && progressMode != "never" {
 		return fmt.Errorf("invalid --progress %q (use auto, always or never)", f.progress)
+	}
+	if f.stream {
+		switch strings.ToLower(strings.TrimSpace(f.format)) {
+		case "jsonl", "ndjson":
+		default:
+			return fmt.Errorf("--stream requires --format jsonl (got %q)", f.format)
+		}
 	}
 
 	scopeDomains := splitList(f.scope)
@@ -369,32 +387,68 @@ func (f *scanFlags) execute(ctx context.Context, target string) error {
 	if progressEnabled {
 		req.OnProgress = pr.update
 	}
+	var stream *reporting.JSONLStream
+	var streamFile *os.File
+	if f.stream {
+		var out io.Writer = os.Stdout
+		if f.output != "" && f.output != "-" {
+			file, openErr := os.OpenFile(f.output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if openErr != nil {
+				return openErr
+			}
+			streamFile = file
+			out = file
+		}
+		stream = reporting.NewJSONLStream(out, reporting.StreamMeta{
+			Tool:        "dnsgod",
+			Version:     Version,
+			Target:      tgt,
+			Profile:     f.profile,
+			Scope:       guard.Describe(),
+			GeneratedAt: time.Now().UTC(),
+		}, 64)
+		req.Events = stream.Events()
+	}
 	res, err := engine.Run(ctx, req)
 	if progressEnabled {
 		pr.finish()
 	}
+	if stream != nil {
+		streamErr := stream.Close()
+		if streamFile != nil {
+			if closeErr := streamFile.Close(); closeErr != nil && streamErr == nil {
+				streamErr = closeErr
+			}
+		}
+		if streamErr != nil {
+			return streamErr
+		}
+	}
 	if err != nil {
 		return err
 	}
-	rep := reporting.Build(res, "dnsgod", Version)
-	color := !f.noColor && isTerminal(os.Stdout) && os.Getenv("NO_COLOR") == "" && isTerminalFormat(f.format)
-	out, err := reporting.RenderWithOptions(rep, f.format, reporting.RenderOptions{
-		Color:              color,
-		Quiet:              effectiveQuiet,
-		DisplayMinSeverity: f.displaySev,
-		MaxFindings:        f.maxConsole,
-		GroupBy:            groupBy,
-		ShowEvidence:       f.showEvidence,
-	})
-	if err != nil {
-		return err
-	}
-	if f.output == "" || f.output == "-" {
-		if _, err := os.Stdout.Write(out); err != nil {
+	if !f.stream {
+		rep := reporting.Build(res, "dnsgod", Version)
+		color := terminalColorEnabled(f.noColor, f.output, f.format, isTerminal(os.Stdout))
+		out, err := reporting.RenderWithOptions(rep, f.format, reporting.RenderOptions{
+			Color:              color,
+			Quiet:              effectiveQuiet,
+			DisplayMinSeverity: f.displaySev,
+			MaxFindings:        f.maxConsole,
+			GroupBy:            groupBy,
+			ShowEvidence:       f.showEvidence,
+			ShowDetails:        f.showDetails,
+		})
+		if err != nil {
 			return err
 		}
-	} else if err := os.WriteFile(f.output, out, 0o644); err != nil {
-		return err
+		if f.output == "" || f.output == "-" {
+			if _, err := os.Stdout.Write(out); err != nil {
+				return err
+			}
+		} else if err := os.WriteFile(f.output, out, 0o644); err != nil {
+			return err
+		}
 	}
 
 	if f.failOn != "" {
@@ -431,6 +485,16 @@ func isTerminalFormat(format string) bool {
 	return false
 }
 
+// terminalColorEnabled only emits ANSI colour when the rendered report goes to
+// an interactive terminal. Reports written with -o stay plain text even if
+// stdout is a TTY.
+func terminalColorEnabled(noColor bool, output, format string, stdoutIsTTY bool) bool {
+	if noColor || !stdoutIsTTY || os.Getenv("NO_COLOR") != "" || !isTerminalFormat(format) {
+		return false
+	}
+	return output == "" || output == "-"
+}
+
 func newScanCommand() *cobra.Command {
 	flags := &scanFlags{}
 	cmd := &cobra.Command{
@@ -453,7 +517,7 @@ Short flags (nmap-style):
   -r, --resolvers      resolver servers (IP[:port])
   -w, --wordlist       wordlist file
   -d, --depth          analysis depth hint
-  -f, --format         terminal | json | jsonl | md | html | sarif         (default terminal)
+  -f, --format         terminal | json | jsonl | md | html | sarif | csv   (default terminal)
   -o, --output         output file (default stdout)
   -l, --list           list the modules that would run and exit
   -q, --quiet          findings only
@@ -466,6 +530,7 @@ Short flags (nmap-style):
       --show-evidence  show a short evidence line under each finding
       --progress       progress on stderr: auto (TTY) | always | never
       --no-progress    disable progress
+      --stream         stream JSONL findings as modules complete (requires -f jsonl)
       --fail-on        exit code 2 when a finding reaches this severity
       --no-color       disable ANSI colors (NO_COLOR is also honoured)
 
@@ -873,15 +938,19 @@ func loadWordlist(path string) ([]string, error) {
 // reportDoc mirrors the JSON report written by -f json so offline commands
 // (report inspect, findings list/export) can consume it.
 type reportDoc struct {
-	Tool        string            `json:"tool"`
-	Version     string            `json:"version"`
-	GeneratedAt time.Time         `json:"generated_at"`
-	Target      models.Target     `json:"target"`
-	Profile     string            `json:"profile"`
-	Scope       string            `json:"scope"`
-	Summary     reporting.Summary `json:"summary"`
-	Findings    []models.Finding  `json:"findings"`
-	Errors      []string          `json:"errors"`
+	Tool          string            `json:"tool"`
+	Version       string            `json:"version"`
+	GeneratedAt   time.Time         `json:"generated_at"`
+	Target        models.Target     `json:"target"`
+	Profile       string            `json:"profile"`
+	Scope         string            `json:"scope"`
+	StartedAt     time.Time         `json:"started_at"`
+	FinishedAt    time.Time         `json:"finished_at"`
+	Summary       reporting.Summary `json:"summary"`
+	Findings      []models.Finding  `json:"findings"`
+	ModuleResults []models.Result   `json:"module_results,omitempty"`
+	Errors        []string          `json:"errors"`
+	Warnings      []string          `json:"warnings,omitempty"`
 }
 
 func loadReportDoc(path string) (reportDoc, error) {
@@ -903,21 +972,38 @@ func (d reportDoc) report() reporting.Report {
 	summary := d.Summary
 	if summary.BySeverity == nil {
 		summary.BySeverity = map[string]int{}
+		summary.ByStatus = map[string]int{}
+		assets := map[string]struct{}{}
+		summary.Total = len(d.Findings)
+		summary.Occurrences = 0
 		for _, f := range d.Findings {
 			summary.BySeverity[string(f.Severity)]++
+			if f.Status != "" {
+				summary.ByStatus[models.NormalizeStatus(f.Status)]++
+			}
+			occ := f.Occurrences
+			if occ < 1 {
+				occ = 1
+			}
+			summary.Occurrences += occ
+			assets[findingAssetName(f)] = struct{}{}
 		}
-		summary.Total = len(d.Findings)
+		summary.UniqueAssets = len(assets)
 	}
 	return reporting.Report{
-		Tool:        d.Tool,
-		Version:     d.Version,
-		GeneratedAt: d.GeneratedAt,
-		Target:      d.Target,
-		Profile:     d.Profile,
-		Scope:       d.Scope,
-		Summary:     summary,
-		Findings:    d.Findings,
-		Errors:      d.Errors,
+		Tool:          d.Tool,
+		Version:       d.Version,
+		GeneratedAt:   d.GeneratedAt,
+		Target:        d.Target,
+		Profile:       d.Profile,
+		Scope:         d.Scope,
+		StartedAt:     d.StartedAt,
+		FinishedAt:    d.FinishedAt,
+		Summary:       summary,
+		Findings:      d.Findings,
+		ModuleResults: d.ModuleResults,
+		Errors:        d.Errors,
+		Warnings:      d.Warnings,
 	}
 }
 
@@ -932,40 +1018,74 @@ func newReportCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			generated := "-"
+			if !doc.GeneratedAt.IsZero() {
+				generated = doc.GeneratedAt.Format(time.RFC3339)
+			}
 			fmt.Printf("Tool:        %s %s\n", doc.Tool, doc.Version)
 			fmt.Printf("Target:      %s\n", doc.Target.Domain)
 			fmt.Printf("Profile:     %s\n", doc.Profile)
 			fmt.Printf("Scope:       %s\n", doc.Scope)
-			fmt.Printf("Generated:   %s\n", doc.GeneratedAt.Format(time.RFC3339))
+			fmt.Printf("Generated:   %s\n", generated)
 			fmt.Printf("Findings:    %d\n", len(doc.Findings))
 			sev := map[string]int{}
 			conf := map[string]int{}
 			status := map[string]int{}
 			modules := map[string]int{}
+			classification := map[string]int{}
+			assets := map[string]struct{}{}
+			occurrences := 0
 			for _, f := range doc.Findings {
 				sev[string(f.Severity)]++
 				if f.Confidence != "" {
 					conf[string(f.Confidence)]++
 				}
 				if f.Status != "" {
-					status[f.Status]++
+					status[models.NormalizeStatus(f.Status)]++
 				}
 				modules[f.Module]++
+				classification[string(f.EffectiveClassification())]++
+				assets[findingAssetName(f)] = struct{}{}
+				occ := f.Occurrences
+				if occ < 1 {
+					occ = 1
+				}
+				occurrences += occ
 			}
+			fmt.Printf("Occurrences: %d\n", occurrences)
+			fmt.Printf("Assets:      %d\n", len(assets))
 			fmt.Println("\nBy severity:")
 			for _, s := range []models.Severity{models.SeverityCritical, models.SeverityHigh, models.SeverityMedium, models.SeverityLow, models.SeverityInfo} {
 				fmt.Printf("  %-8s %d\n", strings.ToUpper(string(s)), sev[string(s)])
 			}
-			fmt.Println("By confidence:")
-			for _, c := range []string{"high", "medium", "low"} {
-				if conf[c] > 0 {
-					fmt.Printf("  %-8s %d\n", strings.ToUpper(c), conf[c])
+			confTotal := 0
+			for _, n := range conf {
+				confTotal += n
+			}
+			if confTotal > 0 {
+				fmt.Println("By confidence:")
+				for _, c := range []string{"high", "medium", "low"} {
+					if conf[c] > 0 {
+						fmt.Printf("  %-8s %d\n", strings.ToUpper(c), conf[c])
+					}
 				}
 			}
-			fmt.Println("By verification status:")
-			for _, st := range []string{"verified", "potential", "observed", "inconclusive"} {
-				if status[st] > 0 {
-					fmt.Printf("  %-12s %d\n", strings.ToUpper(st), status[st])
+			statusTotal := 0
+			for _, n := range status {
+				statusTotal += n
+			}
+			if statusTotal > 0 {
+				fmt.Println("By verification status:")
+				for _, st := range []string{"verified", "potential", "observed", "inconclusive", "not_applicable", "not vulnerable"} {
+					if status[st] > 0 {
+						fmt.Printf("  %-14s %d\n", strings.ToUpper(st), status[st])
+					}
+				}
+			}
+			fmt.Println("By classification:")
+			for _, c := range []string{"security", "recommendation", "observation", "inventory"} {
+				if classification[c] > 0 {
+					fmt.Printf("  %-16s %d\n", strings.ToUpper(c), classification[c])
 				}
 			}
 			fmt.Println("By module:")
@@ -977,9 +1097,20 @@ func newReportCommand() *cobra.Command {
 			for _, n := range names {
 				fmt.Printf("  %-32s %d\n", n, modules[n])
 			}
-			if len(doc.Errors) > 0 {
+			warnings := append([]string{}, doc.Errors...)
+			seenWarning := map[string]bool{}
+			for _, w := range warnings {
+				seenWarning[w] = true
+			}
+			for _, w := range doc.Warnings {
+				if w != "" && !seenWarning[w] {
+					seenWarning[w] = true
+					warnings = append(warnings, w)
+				}
+			}
+			if len(warnings) > 0 {
 				fmt.Println("Execution warnings:")
-				for _, e := range doc.Errors {
+				for _, e := range warnings {
 					fmt.Printf("  - %s\n", e)
 				}
 			}
@@ -1010,25 +1141,25 @@ func newFindingsCommand() *cobra.Command {
 			if minSev != "" {
 				sev, ok := models.ParseSeverity(minSev)
 				if !ok {
-					return fmt.Errorf("invalid --min-severity %q", minSev)
+					return fmt.Errorf("invalid --min-severity %q (use info, low, medium, high, critical)", minSev)
 				}
 				minRank = models.SeverityRank(sev)
+			}
+			wantStatus, err := parseFindingStatus(status)
+			if err != nil {
+				return err
 			}
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tSEVERITY\tCONFIDENCE\tSTATUS\tMODULE\tASSET\tTITLE")
 			n := 0
-			for _, f := range doc.Findings {
+			for _, f := range sortFindingsForList(doc.Findings) {
 				if minRank > 0 && models.SeverityRank(f.Severity) < minRank {
 					continue
 				}
-				if status != "" && !strings.EqualFold(f.Status, status) {
+				if wantStatus != "" && models.NormalizeStatus(f.Status) != wantStatus {
 					continue
 				}
-				asset := f.AffectedAsset
-				if asset == "" {
-					asset = f.Target
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.ID, strings.ToUpper(string(f.Severity)), f.Confidence, f.Status, f.Module, asset, f.Title)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.ID, strings.ToUpper(string(f.Severity)), f.Confidence, f.Status, f.Module, findingAssetName(f), f.Title)
 				n++
 			}
 			if err := w.Flush(); err != nil {
@@ -1041,7 +1172,7 @@ func newFindingsCommand() *cobra.Command {
 		},
 	}
 	list.Flags().StringVar(&minSev, "min-severity", "", "only findings at or above this severity")
-	list.Flags().StringVar(&status, "status", "", "only findings with this verification status (verified, potential, observed, inconclusive)")
+	list.Flags().StringVar(&status, "status", "", "only findings with this verification status (verified, potential, observed, inconclusive, not_applicable)")
 	cmd.AddCommand(list)
 
 	export := &cobra.Command{
@@ -1107,12 +1238,48 @@ func newDoctorCommand() *cobra.Command {
 	}
 }
 
-func findingDiffKey(f models.Finding) string {
-	asset := f.AffectedAsset
-	if asset == "" {
-		asset = f.Target
+func findingAssetName(f models.Finding) string {
+	if f.AffectedAsset != "" {
+		return f.AffectedAsset
 	}
-	return strings.ToLower(f.Module + "|" + f.Title + "|" + asset)
+	return f.Target
+}
+
+func findingDiffKey(f models.Finding) string {
+	if fp := strings.TrimSpace(f.Fingerprint); fp != "" {
+		return strings.ToLower(fp)
+	}
+	return models.CanonicalFingerprint(f.Title, findingAssetName(f))
+}
+
+func sortFindingsForList(findings []models.Finding) []models.Finding {
+	out := append([]models.Finding(nil), findings...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if ra, rb := models.SeverityRank(a.Severity), models.SeverityRank(b.Severity); ra != rb {
+			return ra > rb
+		}
+		if a.Module != b.Module {
+			return a.Module < b.Module
+		}
+		aa, ab := findingAssetName(a), findingAssetName(b)
+		if aa != ab {
+			return aa < ab
+		}
+		return a.Title < b.Title
+	})
+	return out
+}
+
+func parseFindingStatus(s string) (string, error) {
+	s = models.NormalizeStatus(s)
+	if s == "" {
+		return "", nil
+	}
+	if !models.ValidStatus(s) {
+		return "", fmt.Errorf("invalid --status %q (use verified, potential, observed, inconclusive, not_applicable)", s)
+	}
+	return s, nil
 }
 
 type diffChange struct {

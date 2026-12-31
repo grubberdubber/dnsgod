@@ -182,7 +182,9 @@ func (g *Guard) ValidateTarget(domain string, ips, cidrs []string) error {
 	return nil
 }
 
-// ValidateCIDR checks that c overlaps the authorized CIDR scope.
+// ValidateCIDR checks that c is fully contained in an authorized CIDR. A
+// target supernet (for example 10.0.0.0/7 when only 10.0.0.0/8 is authorized)
+// is rejected so a scan cannot expand the authorized range.
 func (g *Guard) ValidateCIDR(c string) error {
 	if g == nil || !g.HasScope() {
 		return fmt.Errorf("scope: no authorized scope defined (use --scope)")
@@ -194,10 +196,15 @@ func (g *Guard) ValidateCIDR(c string) error {
 		}
 		return fmt.Errorf("scope: invalid CIDR %q: %w", c, err)
 	}
+	tOnes, tBits := target.Mask.Size()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	for _, n := range g.cidrs {
-		if n.Contains(target.IP) || target.Contains(n.IP) {
+		nOnes, nBits := n.Mask.Size()
+		if nBits != tBits || tOnes < nOnes {
+			continue
+		}
+		if n.Contains(target.IP) {
 			return nil
 		}
 	}

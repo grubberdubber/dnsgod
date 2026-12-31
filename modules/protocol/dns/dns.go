@@ -33,6 +33,10 @@ type tcpExchanger interface {
 	ExchangeTCP(ctx context.Context, msg *dns.Msg) (*dns.Msg, error)
 }
 
+type udpExchanger interface {
+	ExchangeUDP(ctx context.Context, msg *dns.Msg) (*dns.Msg, error)
+}
+
 // Run executes the protocol checks.
 func (m *Module) Run(ctx context.Context, target models.Target, opts models.Options) (models.Result, error) {
 	started := time.Now()
@@ -105,7 +109,14 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	tr.SetQuestion(dns.Fqdn(domain), dns.TypeTXT)
 	tr.RecursionDesired = true
 	tr.SetEdns0(512, false)
-	if trResp, terr := deps.Resolver.Exchange(ctx, tr); terr == nil && trResp != nil {
+	var trResp *dns.Msg
+	var terr error
+	if ue, ok := deps.Resolver.(udpExchanger); ok {
+		trResp, terr = ue.ExchangeUDP(ctx, tr)
+	} else {
+		trResp, terr = deps.Resolver.Exchange(ctx, tr)
+	}
+	if terr == nil && trResp != nil {
 		data["truncated_512"] = trResp.Truncated
 		if trResp.Truncated {
 			detail := "TC bit set"

@@ -27,7 +27,8 @@ func TestRenderCSVIncludesNewFieldsAndEscapes(t *testing.T) {
 			Status:        "potential",
 			Occurrences:   3,
 			Description:   "desc\x1b[31m",
-			Remediation:   "rate limit",
+			Remediation:   "rate limit\x1b[31m",
+			Impact:        "impact\x07",
 			Timestamp:     time.Now().UTC(),
 		}},
 	}
@@ -39,13 +40,16 @@ func TestRenderCSVIncludesNewFieldsAndEscapes(t *testing.T) {
 	if !strings.Contains(s, "id,severity,confidence,status,module,category,target,affected_asset,occurrences") {
 		t.Errorf("missing csv header: %s", s)
 	}
+	if !strings.Contains(s, "timestamp,fingerprint,impact,first_seen,last_seen") {
+		t.Errorf("missing canonical csv columns: %s", s)
+	}
 	if !strings.Contains(s, "ns1.example.com") || !strings.Contains(s, ",3,") || !strings.Contains(s, "high,potential") {
 		t.Errorf("missing new fields in csv: %s", s)
 	}
 	if !strings.Contains(s, "'=cmd title") {
 		t.Errorf("formula injection not neutralized: %s", s)
 	}
-	if strings.Contains(s, "\x1b") {
+	if strings.Contains(s, "\x1b") || strings.Contains(s, "\x07") {
 		t.Errorf("control character not stripped: %q", s)
 	}
 }

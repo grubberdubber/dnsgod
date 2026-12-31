@@ -93,6 +93,25 @@ func TestCIDRScope(t *testing.T) {
 	}
 }
 
+func TestValidateCIDRRejectsSupernetAndOtherFamily(t *testing.T) {
+	g := mustGuard(t, nil, []string{"10.1.0.0/16"}, false)
+	if err := g.ValidateCIDR("10.1.2.0/24"); err != nil {
+		t.Errorf("contained sub-CIDR rejected: %v", err)
+	}
+	if err := g.ValidateCIDR("10.0.0.0/8"); err == nil {
+		t.Error("supernet of an authorized CIDR must be rejected")
+	}
+	if err := g.ValidateCIDR("10.1.0.0/15"); err == nil {
+		t.Error("overlapping but larger CIDR must be rejected")
+	}
+	if err := g.ValidateCIDR("10.2.0.0/16"); err == nil {
+		t.Error("disjoint CIDR must be rejected")
+	}
+	if err := g.ValidateCIDR("2001:db8::/32"); err == nil {
+		t.Error("other address family must be rejected")
+	}
+}
+
 func TestValidateTarget(t *testing.T) {
 	g := mustGuard(t, []string{"example.com"}, nil, false)
 	if err := g.ValidateTarget("example.com", nil, nil); err != nil {

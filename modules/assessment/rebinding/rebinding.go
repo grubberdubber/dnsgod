@@ -111,22 +111,26 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			WithTag("rebinding", "precondition"))
 	}
 
-	// Wildcard check.
+	// Wildcard check. Use the same canonical title/asset as
+	// enumeration.wildcard so both modules merge into one finding via dedup.
 	rnd := fmt.Sprintf("dnsgod-rebind-%d.%s", time.Now().UnixNano(), domain)
 	wildAns, _ := deps.Resolver.Query(ctx, rnd, dns.TypeA)
-	if len(wildAns) > 0 {
+	isWildcard := len(wildAns) > 0
+	if isWildcard {
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
-			"Wildcard address record present",
-			"Random labels under the domain resolve (wildcard). Wildcards can hide dangling records and complicate takeover analysis.").
+			"Wildcard DNS response detected",
+			"Random labels under the domain resolve (wildcard). A catch-all wildcard can mask dangling records, subdomain takeovers and false positives in enumeration; filter results against the wildcard signature.").
 			WithEvidence(utilities.Evidence(rnd, "A", utilities.RRsString(wildAns))).
-			WithTag("wildcard"))
+			WithStatus("observed").WithConfidence(models.ConfidenceHigh).
+			WithTag("wildcard", "rebinding"))
 	}
 
 	data := map[string]any{
-		"ips":     ips,
-		"min_ttl": minTTL,
-		"a":       utilities.RRsString(aAns),
-		"aaaa":    utilities.RRsString(aaaaAns),
+		"ips":      ips,
+		"min_ttl":  minTTL,
+		"a":        utilities.RRsString(aAns),
+		"aaaa":     utilities.RRsString(aaaaAns),
+		"wildcard": isWildcard,
 	}
 	return utilities.Result(m.Name(), target, started, findings, data), nil
 }

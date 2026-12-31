@@ -26,7 +26,7 @@ func (m *Module) Category() models.Category { return models.CategoryIntelligence
 func (m *Module) Mode() models.Mode         { return models.ModeAssessment }
 func (m *Module) Tier() models.Tier         { return models.TierPassive }
 func (m *Module) Description() string {
-	return "Certificate Transparency intelligence: issuer inventory, unique hostnames and certificates nearing expiry (crt.sh)."
+	return "Certificate Transparency intelligence: issuer inventory, unique hostnames and certificates nearing expiry (crt.sh, CertSpotter fallback)."
 }
 
 // Run builds the certificate inventory.
@@ -44,7 +44,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		return models.Result{}, err
 	}
 
-	entries, err := passive.FetchCT(ctx, domain, opts.TimeoutOrDefault()*3)
+	entries, source, err := passive.FetchCTWithSource(ctx, domain, opts.TimeoutOrDefault()*3)
 	if err != nil {
 		return models.Result{}, fmt.Errorf("intelligence.certificates: %w", err)
 	}
@@ -81,11 +81,15 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	}
 	sort.Strings(issuerNames)
 
+	ctQuery := "crt.sh ?q=%." + domain
+	if source == "certspotter" {
+		ctQuery = "certspotter domain=" + domain
+	}
 	findings := []models.Finding{
 		models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"Certificate Transparency inventory",
-			fmt.Sprintf("crt.sh returned %d certificate entry(ies), %d unique hostname(s) and %d issuer(s).", len(entries), len(names), len(issuers))).
-			WithEvidence(utilities.EvidenceDetail("crt.sh ?q=%."+domain, "CT", "summary", fmt.Sprintf("entries=%d hostnames=%d issuers=%d", len(entries), len(names), len(issuers)))).
+			fmt.Sprintf("%s returned %d certificate entry(ies), %d unique hostname(s) and %d issuer(s).", source, len(entries), len(names), len(issuers))).
+			WithEvidence(utilities.EvidenceDetail(ctQuery, "CT", "summary", fmt.Sprintf("entries=%d hostnames=%d issuers=%d", len(entries), len(names), len(issuers)))).
 			WithTag("certificates", "ct", "intelligence"),
 	}
 	if len(expiringSoon) > 0 {
@@ -101,6 +105,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	}
 
 	data := map[string]any{
+		"source":        source,
 		"entries":       len(entries),
 		"hostnames":     names,
 		"issuers":       issuers,

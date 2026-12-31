@@ -61,7 +61,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			udpSize = opt.UDPSize()
 		}
 		data["udp_size"] = udpSize
-		data["rcode"] = dns.RcodeToString[resp.Rcode]
+		data["rcode"] = rcodeName(resp.Rcode)
 		if udpSize == 0 {
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 				"EDNS0 OPT record not returned",
@@ -85,7 +85,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 				"EDNS version 1 rejected with BADVERS",
 				"The resolver correctly reports BADVERS for an unsupported EDNS version (RFC 6891).").
-				WithEvidence(utilities.Evidence(domain, "A+EDNS1", dns.RcodeToString[resp.Rcode])).
+				WithEvidence(utilities.Evidence(domain, "A+EDNS1", rcodeName(resp.Rcode))).
 				WithTag("protocol", "edns").
 				WithClassification(models.ClassificationObservation).WithAssetType("infrastructure").WithRecordType("OPT"))
 		}

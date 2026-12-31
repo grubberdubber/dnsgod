@@ -66,6 +66,18 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	invalidEntries := []map[string]any{}
 	orgCache := map[string]string{}
 
+	type ipEvidence struct {
+		ip    string
+		query string
+		raw   string
+	}
+	type asnGroup struct {
+		asn, prefix, country, registry, date, org string
+		observations                              []ipEvidence
+	}
+	groups := []*asnGroup{}
+	groupIndex := map[string]*asnGroup{}
+
 	for _, ip := range ips {
 		if err := ctx.Err(); err != nil {
 			break
@@ -105,16 +117,41 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		}
 		entries = append(entries, entry)
 
-		title := "ASN mapping: AS" + asn
-		if org != "" {
-			title += " (" + org + ")"
+		// Group addresses that share an ASN and prefix into a single
+		// inventory finding instead of emitting one info item per IP.
+		key := asn + "|" + prefix
+		group, ok := groupIndex[key]
+		if !ok {
+			group = &asnGroup{
+				asn: asn, prefix: prefix, country: country, registry: registry, date: date, org: org,
+			}
+			groupIndex[key] = group
+			groups = append(groups, group)
 		}
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, ip,
-			title,
-			fmt.Sprintf("IP %s belongs to AS%s (prefix %s, country %s, registry %s, allocated %s, org %s).", ip, asn, prefix, country, registry, date, org)).
-			WithEvidence(utilities.Evidence(originName, "TXT", txts[0])).
+		group.observations = append(group.observations, ipEvidence{ip: ip, query: originName, raw: txts[0]})
+	}
+
+	for _, g := range groups {
+		title := "ASN mapping: AS" + g.asn
+		if g.org != "" {
+			title += " (" + g.org + ")"
+		}
+		ipList := make([]string, 0, len(g.observations))
+		evidence := make([]models.Evidence, 0, len(g.observations))
+		for _, obs := range g.observations {
+			ipList = append(ipList, obs.ip)
+			evidence = append(evidence, utilities.Evidence(obs.query, "TXT", obs.raw))
+		}
+		desc := fmt.Sprintf("%d IP(s) map to AS%s (prefix %s, country %s, registry %s, allocated %s, org %s): %s.",
+			len(ipList), g.asn, g.prefix, g.country, g.registry, g.date, g.org, strings.Join(ipList, ", "))
+		finding := models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, target.Domain,
+			title, desc).
+			WithEvidence(evidence...).
 			WithTag("asn", "intelligence").
-			WithAsset(ip).WithClassification(models.ClassificationInventory).WithAssetType("ip").WithRecordType("TXT"))
+			WithAsset(g.prefix).WithClassification(models.ClassificationInventory).
+			WithAssetType("infrastructure").WithRecordType("TXT").
+			WithOccurrences(len(ipList))
+		findings = append(findings, finding)
 	}
 
 	data := map[string]any{"ips": ips, "asn_map": entries}

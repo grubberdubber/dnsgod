@@ -38,6 +38,12 @@ func TestBuildAndRenderFormats(t *testing.T) {
 	if rep.Summary.BySeverity["high"] != 1 {
 		t.Errorf("by severity high = %d, want 1", rep.Summary.BySeverity["high"])
 	}
+	if rep.Findings[0].Fingerprint == "" || rep.Findings[0].AffectedAsset == "" {
+		t.Errorf("Build must canonicalize findings: %+v", rep.Findings[0])
+	}
+	if rep.Findings[0].FirstSeen.IsZero() || rep.Findings[0].LastSeen.IsZero() {
+		t.Errorf("Build must fill seen timestamps: %+v", rep.Findings[0])
+	}
 	for _, format := range []string{"json", "jsonl", "md", "html", "terminal"} {
 		out, err := Render(rep, format)
 		if err != nil {
@@ -56,6 +62,37 @@ func TestRenderUnsupportedFormat(t *testing.T) {
 	rep := Build(sampleScan(), "dnsgod", "test")
 	if _, err := Render(rep, "xml"); err == nil {
 		t.Error("expected error for unsupported format")
+	}
+}
+
+func TestBuildPreservesWarningsAndNotApplicableStatus(t *testing.T) {
+	scan := sampleScan()
+	scan.Errors = nil
+	scan.Warnings = []string{"assessment.delegation: NS query timed out"}
+	scan.Findings = []models.Finding{
+		models.NewFinding("assessment.delegation", models.CategoryAssessment, models.SeverityInfo,
+			"www.example.com", "Delegation assessment not applicable", "leaf").
+			WithAsset("www.example.com").WithAssetType("subdomain").
+			WithStatus("NOT_APPLICABLE").WithClassification(models.ClassificationObservation),
+	}
+	rep := Build(scan, "dnsgod", "test")
+	if len(rep.Warnings) != 1 || rep.Warnings[0] != scan.Warnings[0] {
+		t.Errorf("warnings = %v", rep.Warnings)
+	}
+	if rep.Findings[0].Status != "not_applicable" {
+		t.Errorf("status = %q, want not_applicable", rep.Findings[0].Status)
+	}
+	if problems := Validate(rep); len(problems) != 0 {
+		t.Errorf("Validate rejected not_applicable report: %v", problems)
+	}
+	for _, format := range []string{"json", "md", "html", "terminal"} {
+		out, err := Render(rep, format)
+		if err != nil {
+			t.Fatalf("Render(%s): %v", format, err)
+		}
+		if format != "json" && !strings.Contains(string(out), "assessment.delegation: NS query timed out") {
+			t.Errorf("Render(%s) missing execution warning:\n%s", format, out)
+		}
 	}
 }
 

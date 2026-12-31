@@ -61,6 +61,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		{"CAA", dns.TypeCAA},
 	}
 	records := map[string][]dns.RR{}
+	recordOK := map[string]bool{}
 	var lastErr error
 	okCount := 0
 	for _, t := range types {
@@ -70,6 +71,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			continue
 		}
 		okCount++
+		recordOK[t.label] = true
 		records[t.label] = ans
 	}
 	if okCount == 0 && lastErr != nil {
@@ -83,17 +85,17 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	}
 
 	// NS / SOA / MX presence.
-	if len(utilities.AnswersByType(records["NS"], dns.TypeNS)) == 0 {
+	if recordOK["NS"] && len(utilities.AnswersByType(records["NS"], dns.TypeNS)) == 0 {
 		add(models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"No NS records returned", "The apex returned no NS records; delegation may be broken or the domain parked.").
 			WithEvidence(ev(domain, "NS", records["NS"])))
 	}
-	if len(utilities.AnswersByType(records["MX"], dns.TypeMX)) == 0 {
+	if recordOK["MX"] && len(utilities.AnswersByType(records["MX"], dns.TypeMX)) == 0 {
 		add(models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"No MX records found", "No mail exchanger is published for the domain.").
 			WithEvidence(ev(domain, "MX", records["MX"])))
 	}
-	if len(utilities.AnswersByType(records["SOA"], dns.TypeSOA)) == 0 {
+	if recordOK["SOA"] && len(utilities.AnswersByType(records["SOA"], dns.TypeSOA)) == 0 {
 		add(models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"No SOA record returned", "The apex has no SOA record; negative caching and serial tracking may be affected.").
 			WithEvidence(ev(domain, "SOA", records["SOA"])))
@@ -149,7 +151,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		sev := models.SeverityMedium
 		cls := models.ClassificationSecurity
 		desc := "No v=spf1 TXT record was found. The domain does not restrict sending sources, so spoofed mail is easier."
-		if len(utilities.AnswersByType(records["MX"], dns.TypeMX)) == 0 {
+		if recordOK["MX"] && len(utilities.AnswersByType(records["MX"], dns.TypeMX)) == 0 {
 			sev = models.SeverityInfo
 			cls = models.ClassificationObservation
 			desc = "No v=spf1 TXT record was found, but the domain publishes no MX records (non-mail domain). Add SPF if mail sending is enabled."
@@ -191,7 +193,8 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		add(models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
 			"Provider verification TXT record present: "+provider,
 			"A TXT verification record for "+provider+" remains published. Verify that the third-party service is still active.").
-			WithEvidence(utilities.Evidence(domain, "TXT", value)))
+			WithEvidence(utilities.Evidence(domain, "TXT", value)).
+			WithClassification(models.ClassificationInventory).WithAssetType("domain").WithRecordType("TXT"))
 	}
 
 	// DMARC.
@@ -206,15 +209,16 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		}
 	}
 	if dmarcErr == nil && dmarcVal == "" {
-		add(models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
+		add(models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, dmarcName,
 			"DMARC record missing", "No v=DMARC1 record was found at _dmarc."+domain+". Reporting and enforcement are unavailable.").
-			WithEvidence(utilities.Evidence(dmarcName, "TXT", utilities.RRsString(dmarcAns))).
-			WithReference("CWE-290"))
+			WithEvidence(utilities.Evidence(dmarcName, "TXT", "no v=DMARC1 record")).
+			WithReference("RFC 7489", "CWE-290"))
 	} else if strings.Contains(strings.ToLower(dmarcVal), "p=none") {
-		add(models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
-			"DMARC policy set to p=none",
-			"DMARC is deployed in monitor-only mode (p=none). Spoofed mail is not quarantined or rejected.").
-			WithEvidence(utilities.Evidence(dmarcName, "TXT", dmarcVal)))
+		add(models.NewFinding(m.Name(), m.Category(), models.SeverityLow, dmarcName,
+			"DMARC policy is none (monitor only)",
+			fmt.Sprintf("DMARC record %q uses p=none. Failing mail is only reported and not quarantined or rejected.", dmarcVal)).
+			WithEvidence(utilities.Evidence(dmarcName, "TXT", dmarcVal)).
+			WithReference("RFC 7489").WithTag("email", "dmarc"))
 	}
 
 	// SPF+DMARC correlation: enforcing DMARC lowers missing SPF to a
@@ -232,13 +236,14 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		}
 	}
 
-	// CAA.
-	if len(utilities.AnswersByType(records["CAA"], dns.TypeCAA)) == 0 {
+	// CAA. Only report absence when the CAA query itself succeeded.
+	if recordOK["CAA"] && len(utilities.AnswersByType(records["CAA"], dns.TypeCAA)) == 0 {
 		add(models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"CAA record missing",
 			"No CAA record restricts which certificate authorities may issue certificates for this domain.").
-			WithEvidence(ev(domain, "CAA", records["CAA"])).
-			WithReference("RFC 8659"))
+			WithEvidence(utilities.Evidence(domain, "CAA", "no CAA records returned")).
+			WithReference("RFC 8659").
+			WithClassification(models.ClassificationRecommendation).WithAssetType("domain").WithRecordType("CAA"))
 	}
 
 	// DKIM common selectors.

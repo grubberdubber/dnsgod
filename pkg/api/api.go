@@ -254,26 +254,34 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	contentType := "application/json"
-	switch strings.ToLower(format) {
-	case "html":
-		contentType = "text/html; charset=utf-8"
-	case "md", "markdown":
-		contentType = "text/markdown; charset=utf-8"
-	case "terminal", "text", "txt":
-		contentType = "text/plain; charset=utf-8"
-	case "jsonl", "ndjson":
-		contentType = "application/x-ndjson"
-	case "sarif":
-		contentType = "application/sarif+json"
-	}
-	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Type", scanContentType(format))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
 }
 
+func scanContentType(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "html":
+		return "text/html; charset=utf-8"
+	case "md", "markdown":
+		return "text/markdown; charset=utf-8"
+	case "terminal", "text", "txt":
+		return "text/plain; charset=utf-8"
+	case "jsonl", "ndjson":
+		return "application/x-ndjson"
+	case "sarif":
+		return "application/sarif+json"
+	case "csv":
+		return "text/csv; charset=utf-8"
+	default:
+		return "application/json"
+	}
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }

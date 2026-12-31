@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,7 +17,10 @@ import (
 	"github.com/grubberdubber/dnsgod/pkg/utilities"
 )
 
-const defaultRDAPBase = "https://rdap.org/domain/"
+var (
+	defaultRDAPBase  = "https://rdap.org/domain/"
+	rdapBootstrapURL = "https://data.iana.org/rdap/dns.json"
+)
 
 // Module implements assessment.registrar.
 type Module struct{}
@@ -68,40 +70,68 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		return models.Result{}, err
 	}
 
-	rdapURL := strings.TrimSpace(opts.ExtraValue("rdap_url", ""))
+	configuredURL := strings.TrimSpace(opts.ExtraValue("rdap_url", ""))
+	rdapURL := configuredURL
+	rdapSource := "configured"
 	if rdapURL == "" {
 		base := strings.TrimSpace(opts.ExtraValue("rdap_base", defaultRDAPBase))
 		if !strings.HasSuffix(base, "/") {
 			base += "/"
 		}
 		rdapURL = base + url.PathEscape(domain)
+		rdapSource = "default"
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rdapURL, nil)
-	if err != nil {
-		return models.Result{}, fmt.Errorf("assessment.registrar: build request: %w", err)
+	timeout := opts.TimeoutOrDefault() * 3
+	httpOpts := utilities.HTTPOptions{
+		Timeout:  timeout,
+		Attempts: 3,
+		MaxBytes: 1 << 20,
+		Headers:  map[string]string{"Accept": "application/rdap+json, application/json"},
 	}
-	req.Header.Set("Accept", "application/rdap+json, application/json")
-	client := &http.Client{Timeout: opts.TimeoutOrDefault() * 3}
-	resp, err := client.Do(req)
+	fetchErrText := ""
+	httpRes, err := utilities.HTTPGet(ctx, rdapURL, httpOpts)
+	if err == nil && httpRes.StatusCode != http.StatusOK {
+		err = fmt.Errorf("RDAP %s returned HTTP %d", rdapURL, httpRes.StatusCode)
+	}
+	if err != nil && configuredURL == "" {
+		// rdap.org is a convenience redirector; when it is unavailable or
+		// returns an error, query the TLD's authoritative RDAP base directly
+		// via the IANA bootstrap registry.
+		primaryErr := err
+		if fallbackURL, berr := bootstrapRDAPURL(ctx, domain, timeout); berr == nil {
+			fbRes, ferr := utilities.HTTPGet(ctx, fallbackURL, httpOpts)
+			if ferr == nil && fbRes.StatusCode != http.StatusOK {
+				ferr = fmt.Errorf("RDAP %s returned HTTP %d", fallbackURL, fbRes.StatusCode)
+			}
+			if ferr == nil {
+				httpRes = fbRes
+				rdapURL = fallbackURL
+				rdapSource = "iana-bootstrap"
+				fetchErrText = primaryErr.Error()
+				err = nil
+			} else {
+				err = fmt.Errorf("%v; direct registry fallback failed: %v", primaryErr, ferr)
+			}
+		} else {
+			err = fmt.Errorf("%v; direct registry bootstrap failed: %v", primaryErr, berr)
+		}
+	}
 	if err != nil {
 		return models.Result{}, fmt.Errorf("assessment.registrar: RDAP request failed: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return models.Result{}, fmt.Errorf("assessment.registrar: RDAP %s returned HTTP %d", rdapURL, resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return models.Result{}, fmt.Errorf("assessment.registrar: read RDAP body: %w", err)
-	}
 	var doc rdapDomain
-	if err := json.Unmarshal(body, &doc); err != nil {
+	if err := json.Unmarshal(httpRes.Body, &doc); err != nil {
 		return models.Result{}, fmt.Errorf("assessment.registrar: decode RDAP JSON: %w", err)
 	}
 
 	findings := []models.Finding{}
-	data := map[string]any{"rdap_url": rdapURL}
+	data := map[string]any{
+		"rdap_url": rdapURL, "rdap_source": rdapSource,
+		"rdap_http_status": httpRes.StatusCode, "rdap_attempts": httpRes.Attempts,
+	}
+	if fetchErrText != "" {
+		data["rdap_primary_error"] = fetchErrText
+	}
 
 	// Status list.
 	statuses := make([]string, 0, len(doc.Status))
@@ -116,7 +146,6 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		statusSet[key] = true
 	}
 	data["statuses"] = statuses
-	data["rdap_http_status"] = resp.StatusCode
 
 	// Registrar name from vCard fn.
 	registrarName := ""
@@ -195,27 +224,36 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 
 	// Transfer and delete locks. Only evaluate when RDAP actually returned
 	// statuses; an empty list is missing data, not proof that locks are absent.
+	// Findings are phrased as RDAP observations because registries or thin
+	// RDAP feeds may lag behind or omit client-side lock labels.
 	transferLocked := statusSet["clienttransferprohibited"] || statusSet["transferprohibited"] || statusSet["servertransferprohibited"]
 	deleteLocked := statusSet["clientdeleteprohibited"] || statusSet["deleteprohibited"] || statusSet["serverdeleteprohibited"]
+	data["rdap_status_count"] = len(statusSet)
 	if len(statusSet) == 0 {
 		data["status_check"] = "no statuses returned by RDAP"
-	} else if !transferLocked {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
-			"Domain transfer lock is not set (clientTransferProhibited missing)",
-			fmt.Sprintf("RDAP status for %s does not include clientTransferProhibited. With registrar credentials an attacker can transfer the domain to another registrar.", domain)).
-			WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
-			WithReference("CWE-300").WithTag("registrar", "hijack", "transfer").
-			WithClassification(models.ClassificationRecommendation).WithAssetType("registrar").WithRemediation("Enable clientTransferProhibited at the registrar to harden against unauthorized transfers."))
 	} else {
-		data["transfer_locked"] = true
-	}
-	if len(statusSet) > 0 && !deleteLocked {
-		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
-			"Domain delete lock is not set (clientDeleteProhibited missing)",
-			fmt.Sprintf("RDAP status for %s does not include clientDeleteProhibited. Enabling it prevents accidental deletion of the registration.", domain)).
-			WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
-			WithReference("CWE-300").WithTag("registrar", "delete").
-			WithClassification(models.ClassificationRecommendation).WithAssetType("registrar").WithRemediation("Enable clientDeleteProhibited at the registrar to prevent accidental or malicious deletion."))
+		data["status_check"] = "evaluated"
+		data["transfer_locked"] = transferLocked
+		data["delete_locked"] = deleteLocked
+		statusSummary := strings.Join(statuses, ", ")
+		if !transferLocked {
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+				"Domain transfer lock not reported by RDAP (clientTransferProhibited missing)",
+				fmt.Sprintf("The RDAP status list for %s returned by %s does not include clientTransferProhibited (observed: %s). RDAP feeds can be incomplete or lag behind the registrar; verify in the registrar control panel. Without a transfer lock, registrar credentials may be sufficient to transfer the domain.", domain, rdapURL, statusSummary)).
+				WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
+				WithReference("CWE-300").WithTag("registrar", "hijack", "transfer").
+				WithStatus("observed").WithConfidence(models.ConfidenceMedium).
+				WithClassification(models.ClassificationRecommendation).WithAssetType("registrar").WithRemediation("Confirm the lock in the registrar panel and enable clientTransferProhibited to harden against unauthorized transfers."))
+		}
+		if !deleteLocked {
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+				"Domain delete lock not reported by RDAP (clientDeleteProhibited missing)",
+				fmt.Sprintf("The RDAP status list for %s returned by %s does not include clientDeleteProhibited (observed: %s). RDAP feeds can be incomplete or lag behind the registrar; verify in the registrar control panel before concluding the lock is absent. A delete lock prevents accidental or malicious deletion of the registration.", domain, rdapURL, statusSummary)).
+				WithEvidence(utilities.Evidence(rdapURL, "RDAP status", statuses)).
+				WithReference("CWE-300").WithTag("registrar", "delete").
+				WithStatus("observed").WithConfidence(models.ConfidenceMedium).
+				WithClassification(models.ClassificationRecommendation).WithAssetType("registrar").WithRemediation("Confirm the lock in the registrar panel and enable clientDeleteProhibited to prevent accidental or malicious deletion."))
+		}
 	}
 
 	// Nameservers.
@@ -233,6 +271,60 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 
 	data["findings_count"] = len(findings)
 	return utilities.Result(m.Name(), target, started, findings, data), nil
+}
+
+// bootstrapRDAPURL resolves a domain's TLD to its authoritative RDAP base
+// using the IANA RDAP DNS bootstrap registry.
+func bootstrapRDAPURL(ctx context.Context, domain string, timeout time.Duration) (string, error) {
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(domain), "."), ".")
+	if len(labels) == 0 || labels[len(labels)-1] == "" {
+		return "", fmt.Errorf("cannot determine TLD for %q", domain)
+	}
+	tld := labels[len(labels)-1]
+	res, err := utilities.HTTPGet(ctx, rdapBootstrapURL, utilities.HTTPOptions{
+		Timeout:  timeout,
+		Attempts: 2,
+		MaxBytes: 4 << 20,
+		Headers:  map[string]string{"Accept": "application/json"},
+	})
+	if err != nil {
+		return "", err
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("RDAP bootstrap returned HTTP %d", res.StatusCode)
+	}
+	var boot struct {
+		Services [][][]string `json:"services"`
+	}
+	if err := json.Unmarshal(res.Body, &boot); err != nil {
+		return "", fmt.Errorf("decode RDAP bootstrap JSON: %w", err)
+	}
+	for _, svc := range boot.Services {
+		if len(svc) < 2 {
+			continue
+		}
+		matched := false
+		for _, candidate := range svc[0] {
+			if strings.EqualFold(strings.TrimSuffix(candidate, "."), tld) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, base := range svc[1] {
+			base = strings.TrimSpace(base)
+			if base == "" {
+				continue
+			}
+			if !strings.HasSuffix(base, "/") {
+				base += "/"
+			}
+			return base + "domain/" + url.PathEscape(domain), nil
+		}
+	}
+	return "", fmt.Errorf("no RDAP service found for .%s", tld)
 }
 
 // normalizeRDAPStatus canonicalizes RDAP status labels: lowercase and without

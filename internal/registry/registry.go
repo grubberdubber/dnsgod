@@ -28,6 +28,7 @@ import (
 	enumHygiene "github.com/grubberdubber/dnsgod/modules/enumeration/hygiene"
 	enumNSEC3 "github.com/grubberdubber/dnsgod/modules/enumeration/nsec3"
 	enumPassive "github.com/grubberdubber/dnsgod/modules/enumeration/passive"
+	enumPassiveSources "github.com/grubberdubber/dnsgod/modules/enumeration/passivesources"
 	enumPermutation "github.com/grubberdubber/dnsgod/modules/enumeration/permutation"
 	enumRecords "github.com/grubberdubber/dnsgod/modules/enumeration/records"
 	enumReverse "github.com/grubberdubber/dnsgod/modules/enumeration/reverse"
@@ -37,6 +38,7 @@ import (
 	intelCertificates "github.com/grubberdubber/dnsgod/modules/intelligence/certificates"
 	intelCloud "github.com/grubberdubber/dnsgod/modules/intelligence/cloud"
 	intelInfrastructure "github.com/grubberdubber/dnsgod/modules/intelligence/infrastructure"
+	intelTyposquat "github.com/grubberdubber/dnsgod/modules/intelligence/typosquat"
 	protoDNS "github.com/grubberdubber/dnsgod/modules/protocol/dns"
 	protoDNSSEC "github.com/grubberdubber/dnsgod/modules/protocol/dnssec"
 	protoDoH "github.com/grubberdubber/dnsgod/modules/protocol/doh"
@@ -59,6 +61,7 @@ func New() (*core.Registry, error) {
 		enumHygiene.New(),
 		enumNSEC3.New(),
 		enumPassive.New(),
+		enumPassiveSources.New(),
 		enumPermutation.New(),
 		enumRecords.New(),
 		enumReverse.New(),
@@ -94,6 +97,7 @@ func New() (*core.Registry, error) {
 		intelCertificates.New(),
 		intelCloud.New(),
 		intelInfrastructure.New(),
+		intelTyposquat.New(),
 	}
 	for _, m := range mods {
 		if err := r.Register(m); err != nil {

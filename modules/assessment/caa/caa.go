@@ -47,7 +47,10 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	findings := []models.Finding{}
 	data := map[string]any{}
 
-	ans, _ := deps.Resolver.Query(ctx, domain, dns.TypeCAA)
+	ans, qerr := deps.Resolver.Query(ctx, domain, dns.TypeCAA)
+	if qerr != nil {
+		return models.Result{}, fmt.Errorf("assessment.caa: CAA query failed: %w", qerr)
+	}
 	var records []*dns.CAA
 	for _, rr := range ans {
 		if c, ok := rr.(*dns.CAA); ok {
@@ -65,8 +68,9 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 			"CAA record missing",
 			fmt.Sprintf("%s publishes no CAA record. Any public CA may issue certificates for this domain. A restrictive CAA policy limits mis-issuance.", domain)).
-			WithEvidence(utilities.Evidence(domain, "CAA", "no CAA records")).
-			WithReference("RFC 8659", "CWE-295").WithTag("caa", "tls", "certificates"))
+			WithEvidence(utilities.Evidence(domain, "CAA", "no CAA records returned")).
+			WithReference("RFC 8659", "CWE-295").WithTag("caa", "tls", "certificates").
+			WithClassification(models.ClassificationRecommendation).WithAssetType("domain").WithRecordType("CAA"))
 		data["issuers"] = []string{}
 		data["has_issue"] = false
 		data["has_issuewild"] = false

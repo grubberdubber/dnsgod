@@ -87,6 +87,10 @@ type ScanRequest struct {
 	// OnProgress, when set, is called after each module finishes, serialized
 	// across workers.
 	OnProgress func(Progress)
+	// Events, when set, receives lifecycle and finding events during the scan.
+	// The engine never closes the channel; the caller owns it and must consume
+	// it to avoid applying backpressure. Sends abort on context cancellation.
+	Events chan<- Event
 }
 
 // Progress is a live snapshot of an executing scan.
@@ -108,6 +112,7 @@ type ScanResult struct {
 	Findings      []models.Finding `json:"findings"`
 	ModuleResults []models.Result  `json:"module_results"`
 	Errors        []string         `json:"errors,omitempty"`
+	Warnings      []string         `json:"warnings,omitempty"`
 }
 
 // Select returns the modules matching the profile and optional explicit list.
@@ -174,10 +179,12 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 	moduleErrs := make([]string, len(mods))
 	var progressMu sync.Mutex
 	modulesDone, errorCount := 0, 0
+	emitEvent(ctx, req.Events, Event{Type: EventScanStarted, Time: res.StartedAt})
 
 	_ = pool.Map(ctx, len(mods), func(ctx context.Context, i int) error {
 		m := mods[i]
 		start := time.Now()
+		emitEvent(ctx, req.Events, Event{Type: EventModuleStarted, Module: m.Name(), Time: start.UTC()})
 		deps := core.Deps{
 			Resolver: req.Resolver,
 			Guard:    req.Guard,
@@ -216,22 +223,46 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 		if out.Findings == nil {
 			out.Findings = []models.Finding{}
 		}
-		res.ModuleResults[i] = out
-		if req.OnProgress != nil {
-			progressMu.Lock()
-			modulesDone++
-			if out.Err != "" {
-				errorCount++
+		out.Findings = DeduplicateFindings(out.Findings)
+		for j := range out.Findings {
+			finding := out.Findings[j]
+			if minRank > 0 && models.SeverityRank(finding.Severity) < minRank {
+				continue
 			}
+			emitEvent(ctx, req.Events, Event{
+				Type:    EventFinding,
+				Module:  m.Name(),
+				Finding: &finding,
+				Time:    finding.Timestamp,
+			})
+		}
+		emitEvent(ctx, req.Events, Event{
+			Type:     EventModuleFinished,
+			Module:   m.Name(),
+			Error:    out.Err,
+			Warnings: out.Warnings,
+			Duration: out.Duration,
+			Time:     finish,
+		})
+		res.ModuleResults[i] = out
+		progressMu.Lock()
+		modulesDone++
+		if out.Err != "" {
+			errorCount++
+		}
+		done := modulesDone
+		errs := errorCount
+		elapsed := time.Since(res.StartedAt)
+		if req.OnProgress != nil {
 			req.OnProgress(Progress{
-				ModulesDone:  modulesDone,
+				ModulesDone:  done,
 				ModulesTotal: len(mods),
 				Module:       m.Name(),
-				Errors:       errorCount,
-				Elapsed:      time.Since(res.StartedAt),
+				Errors:       errs,
+				Elapsed:      elapsed,
 			})
-			progressMu.Unlock()
 		}
+		progressMu.Unlock()
 		return nil
 	})
 	// If the parent context was cancelled, surface it.
@@ -243,11 +274,17 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 		if moduleErrs[i] != "" {
 			res.Errors = append(res.Errors, moduleErrs[i])
 		}
+		for _, w := range res.ModuleResults[i].Warnings {
+			if w != "" {
+				res.Warnings = append(res.Warnings, w)
+			}
+		}
 		res.ModuleResults[i].Findings = DeduplicateFindings(res.ModuleResults[i].Findings)
 		res.Findings = append(res.Findings, res.ModuleResults[i].Findings...)
 	}
-	// Merge equivalent findings (same module, title and target) across
-	// observations, keeping all evidence.
+	// Merge equivalent findings (same normalized title and affected asset)
+	// across modules and observations, keeping all evidence, sources and
+	// occurrence counts. Distinct affected assets are never collapsed.
 	res.Findings = DeduplicateFindings(res.Findings)
 	if minRank > 0 {
 		kept := make([]models.Finding, 0, len(res.Findings))
@@ -280,5 +317,10 @@ func Run(ctx context.Context, req ScanRequest) (ScanResult, error) {
 		return res.Findings[i].Title < res.Findings[j].Title
 	})
 	res.FinishedAt = time.Now().UTC()
+	emitEvent(ctx, req.Events, Event{
+		Type:     EventScanFinished,
+		Time:     res.FinishedAt,
+		Findings: len(res.Findings),
+	})
 	return res, nil
 }

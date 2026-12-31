@@ -115,10 +115,11 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		if provider, matched := fingerprint.MatchVerification(val); matched {
 			providers[provider] = append(providers[provider], "TXT verification: "+val)
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityInfo, domain,
-				"Third-party service verification: "+provider,
-				"A TXT record verifies ownership for "+provider+". Confirm the service is still in use.").
+				"Provider verification TXT record present: "+provider,
+				"A TXT verification record for "+provider+" remains published. Verify that the third-party service is still active.").
 				WithEvidence(utilities.Evidence(domain, "TXT", val)).
-				WithTag("cloud", "provider", "intelligence"))
+				WithTag("cloud", "provider", "intelligence").
+				WithClassification(models.ClassificationInventory).WithAssetType("domain").WithRecordType("TXT"))
 		}
 	}
 

@@ -63,7 +63,7 @@ func TestActiveFindsMisconfigurations(t *testing.T) {
 	if !hasTitle(res, "Permissive SPF policy (+all)") {
 		t.Error("expected permissive SPF finding")
 	}
-	if !hasTitle(res, "DMARC policy set to p=none") {
+	if !hasTitle(res, "DMARC policy is none (monitor only)") {
 		t.Error("expected DMARC p=none finding")
 	}
 	if !hasTitle(res, "Private IP address exposed") {

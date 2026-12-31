@@ -6,13 +6,14 @@ framework DNS-first de enumeración, análisis de protocolo, evaluación de segu
 
 ## Características
 
-- **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`), logging estructurado (`zerolog`).
-- **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red.
-- **41 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
-- **Hallazgos con activo, confianza y estado**: cada finding indica `affected_asset` (distinto del `target`), `asset_type`, `record_type`, `classification` (`security`, `recommendation`, `observation`, `inventory`), `confidence`, `status`, `sources` y `remediation`. La deduplicación es canónica entre módulos (mismo título normalizado y activo): suma `occurrences`, conserva todas las fuentes y evidencias y no oculta el origen.
+- **Núcleo Go-first**: CLI Cobra, motor concurrente con límites configurables, resolver pool compartido (`miekg/dns`) con fallback TCP ante truncación, validación de respuestas, caché por TTL y coalescing de queries en vuelo; logging estructurado (`zerolog`).
+- **ScopeGuard obligatorio** en `internal/scope`: todo target, dominio, IP o CIDR se valida antes de cualquier actividad de red; los CIDRs objetivo deben estar totalmente contenidos en el scope autorizado.
+- **43 módulos** en 5 categorías: enumeración, protocolo, evaluación, ataques controlados e inteligencia.
+- **Hallazgos canónicos**: cada finding expone `id`, `fingerprint` (título normalizado + activo afectado, independiente del módulo y del target), `impact`, `first_seen`/`last_seen`, `affected_asset` (distinto del `target`), `asset_type`, `record_type`, `classification` (`security`, `recommendation`, `observation`, `inventory`), `confidence`, `status`, `sources`, `occurrences` y `remediation`. La deduplicación entre módulos suma `occurrences`, conserva todas las fuentes, evidencias, referencias, tags, impacto y remediación, y mantiene la ventana temporal y la severidad/confianza más altas.
 - **Módulos críticos**: delegación NS (lame/glue/seriales), CAA, RDAP del registrador (transfer lock/expiry), amplificación DNS y wildcard.
 - **Evidencia reproducible**: cada hallazgo incluye query, tipo, respuesta/detalle y timestamp; severidad, estado (`potential`/`verified`), CWE/CVE/RFC/ATT&CK y tags.
-- **Reporting**: terminal, JSON, JSONL, Markdown, HTML y SARIF 2.1 (para pipelines y visores de seguridad).
+- **Reporting**: terminal, JSON, JSONL, Markdown, HTML, CSV y SARIF 2.1 enriquecido (reglas con `defaultConfiguration`, `security-severity`, `help`/`helpUri`, `partialFingerprints` para deduplicación en CI/code scanning), con validación estructural (`dnsgod validate`) y `--stream` JSONL incremental con canal acotado y backpressure.
+- **Proveedores externos resilientes**: RDAP (con fallback al bootstrap IANA de RDAP), DoH y CT (`crt.sh` con fallback a CertSpotter) usan timeouts, reintentos con backoff (respetando `Retry-After`), límite de tamaño de respuesta, caché compartida en CT y coalescing de consultas CT concurrentes; los fallos de proveedor se reportan como warnings de ejecución sin abortar el resto del scan.
 - **Perfiles**: `passive`, `active`, `deep`, `attack`, `custom`.
 - **API HTTP** para automatización e integración.
 - **Tests sin red**: fixtures locales y mock del resolver (`internal/resolver/testutil`).
@@ -30,6 +31,29 @@ make build           # bin/dnsgod
 ./bin/dnsgod modules list
 ./bin/dnsgod profiles
 ```
+
+## Diagnóstico rápido (dig/delv/dnstwist/dnsx)
+
+```bash
+# dig/delv-style: consulta única con DNSSEC y traza de delegación
+./bin/dnsgod query example.com A -s example.com --dnssec --trace
+./bin/dnsgod query example.com MX -s example.com -r 1.1.1.1 --short
+./bin/dnsgod query example.com DNSKEY -s example.com -j --tcp
+./bin/dnsgod query example.com A -s example.com --doh https://cloudflare-dns.com/dns-query
+./bin/dnsgod query example.com A -s example.com --dot dns.google:853
+
+# dnstwist-style: variantes de typosquatting; --resolve solo dentro del scope
+./bin/dnsgod typosquat example.com --include-subdomains
+./bin/dnsgod typosquat example.com --resolve -s example.com
+
+# dnsx-style: resolución masiva con scope obligatorio
+cat hosts.txt | ./bin/dnsgod resolve --list - -s example.com -t A,AAAA,CNAME
+./bin/dnsgod resolve www.example.com api.example.com -s example.com --jsonl
+```
+
+- `query` imprime cabecera tipo dig, secciones ANSWER/AUTHORITY/ADDITIONAL, estado DNSSEC (`secure`/`insecure`/`bogus`, con comprobación DS/DNSKEY/RRSIG) y `--trace` muestra NS/DS en cada sufijo.
+- `typosquat` genera variantes homoglyph, bitsquatting, omisión, repetición, reemplazo, transposición, inserción, guion y cambio de TLD; `--resolve` solo consulta variantes dentro de `--scope`.
+- `resolve` consulta varios hosts y tipos con concurrencia configurable (`-T`), salida texto/JSONL/JSON y omite hosts fuera de scope.
 
 ## Uso rápido
 
@@ -59,10 +83,15 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 # Enumeración profunda con wordlist
 ./bin/dnsgod scan example.com -p deep -s example.com -w dictionaries/subdomains.txt -T 30
 
+# Terminal detallada: dominios/hosts afectados, evidencia y detalles de módulos sin exportar archivos
+./bin/dnsgod scan example.com -p active -s example.com --details
+./bin/dnsgod scan example.com -p active -s example.com --group-by type --show-evidence
+
 # Informes
 ./bin/dnsgod scan example.com -p active -s example.com -f html -o report.html
 ./bin/dnsgod scan example.com -p active -s example.com -f sarif -o report.sarif
 ./bin/dnsgod scan example.com -p active -s example.com -f csv -o findings.csv
+./bin/dnsgod scan example.com -p active -s example.com -f jsonl --stream
 ./bin/dnsgod modules inspect protocol.dnssec
 ./bin/dnsgod modules search mdns
 ./bin/dnsgod findings list report.json --min-severity medium
@@ -128,16 +157,19 @@ Si pasas `-s/--scope`, el target posicional es opcional (se usa el primer domini
 | | `--max-console-findings` | Límite de líneas/grupos mostrados en terminal (`0` = sin límite); el informe conserva todo |
 | | `--group-by` | Agrupa la salida terminal por `type` (módulo+título, con activos afectados y ejemplos) o `severity` |
 | | `--show-evidence` | Muestra una línea corta de evidencia bajo cada finding en terminal |
+| | `--details` | Expande cada finding en terminal (descripción, impacto, evidencia completa, remediación, reproducción, referencias) y muestra listas completas de dominios/hosts, prefijos, IPs y detalles de módulos |
 | | `--progress` | Progreso en stderr: `auto` (solo TTY), `always`, `never` |
 | | `--no-progress` | Desactiva el progreso |
+| | `--stream` | Emite JSONL incremental (cabecera `scan`, eventos `finding`/`module_error`/`module_warning` y `scan_finished`) mientras corren los módulos; requiere `-f jsonl`. Los findings se emiten deduplicados por módulo; el informe final consolida además entre módulos |
 | | `--no-color` | Desactiva colores ANSI (también respeta `NO_COLOR`; el color solo se usa en TTY) |
 | `-v` | `--verbose` | Logging `debug` |
 | | `--log-level` | `debug`, `info`, `warn`, `error` |
 | | `--extra k=v` | Opciones de módulo (ver docs/modules/README.md) |
 
 Alias: `dnsgod s` = `scan`, `dnsgod mod` = `modules`, `dnsgod cats` = `categories`.
-La terminal colorea severidades (info dim, low cian, medium amarillo, high/critical rojo) y muestra duración, módulos completados, errores, resumen por severidad, verificación (`verified`/`potential`/`observed`/`inconclusive`) y totales (`unique findings`, `occurrences`, `unique assets`).
-Cada finding se imprime en una línea: `[SEVERIDAD] [ESTADO] módulo | activo | título`, con metadatos de `asset_type`, `record`, confianza, occurrences y fuentes. La salida se separa en `SECURITY FINDINGS`, `RECOMMENDATIONS` y `OBSERVATIONS & INVENTORY`; los errores de proveedores van aparte como `Execution warnings`. Los filtros `--display-severity`, `--max-console-findings` y `--group-by` solo afectan la terminal; `--min-severity` filtra el informe y `--fail-on` controla el código de salida.
+La terminal colorea severidades (info dim, low cian, medium amarillo, high/critical rojo) solo cuando la salida va a una stdout interactiva (`-o archivo` y `NO_COLOR=1` quedan en texto plano) y muestra duración, módulos completados, errores, resumen por severidad en mayúsculas, verificación (`verified`/`potential`/`observed`/`inconclusive`/`not_applicable`) y totales (`unique findings`, `occurrences`, `unique assets`). Los `execution_warning` de módulos (timeouts, resolver local filtrado/truncado, respuestas no concluyentes) se exponen en `warnings` del JSON y se muestran junto a los errores en `Execution warnings` (terminal, Markdown, HTML y `report inspect`), sin convertirse en vulnerabilidades confirmadas.
+Cada finding se imprime en una línea: `[SEVERIDAD] [ESTADO] módulo | activo | título` (el estado se omite si no existe, sin placeholders `UNSPECIFIED`), con metadatos de `asset_type`, `record`, confianza, occurrences y fuentes. Los findings se ordenan por severidad, módulo, activo y título antes de aplicar `--max-console-findings`, para no ocultar los hallazgos graves. La salida se separa en `SECURITY FINDINGS`, `RECOMMENDATIONS` y `OBSERVATIONS & INVENTORY`; los errores de proveedores van aparte como `Execution warnings`. Además, sin necesidad de exportar JSON, la terminal incluye una sección `AFFECTED ASSETS` con cada activo afectado, sus conteos por severidad y su tipo, seguida de `DISCOVERED DOMAINS & HOSTS` con los hosts descubiertos que no aparecen ya como afectados; con `--details` se añaden descripción/impacto/evidencia/remediación/reproducción por finding, prefijos de red, IPs, detalles de módulos (`MODULE DETAILS`) y listas ampliadas (hasta 300 entradas; el JSON conserva todo). Los filtros `--display-severity`, `--max-console-findings` y `--group-by` solo afectan la terminal; `--min-severity` filtra el informe y `--fail-on` controla el código de salida.
+Los informes HTML/Markdown incluyen remediación, impacto, reproducción, evidencia y totales; el CSV neutraliza fórmulas y caracteres de control en todos los campos de texto; `dnsgod validate` comprueba también que `summary.total` coincida con los findings; `findings list` ordena por severidad y valida `--status`/`--min-severity`; `diff` empareja findings por fingerprint canónico (estable aunque cambie el módulo de origen); `report inspect` muestra ocurrencias, activos únicos y clasificación; y `--details` añade el `id` del finding.
 Los códigos de salida son: `0` OK, `1` error, `2` umbral `--fail-on` alcanzado.
 
 ### API HTTP
@@ -152,7 +184,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/scan \
   -d '{"target":"example.com","profile":"active","scope":["example.com"],"format":"json"}'
 ```
 
-`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `csv`, `terminal`). Acepta además `rate` (queries/s), `module_timeout_seconds`, `concurrency`, `categories`, `presets`, `exclude` y `min_severity`.
+`POST /api/v1/scan` requiere `scope` o `cidrs` explícitos. Devuelve el informe en el formato solicitado (`json`, `jsonl`, `md`, `html`, `sarif`, `csv`, `terminal`) con su `Content-Type` correcto y `X-Content-Type-Options: nosniff`. Acepta además `rate` (queries/s), `module_timeout_seconds`, `concurrency`, `categories`, `presets`, `exclude` y `min_severity`.
 
 La API escucha en `127.0.0.1:8080` por defecto. Para exigir autenticación:
 
@@ -173,11 +205,11 @@ internal/
   core/                     Module contract, dependency injection, registry
   engine/                   Orquestación y perfiles de scan
   scheduler/                (reservado; el pool de workers vive en concurrency/)
-  resolver/                 Pool de resolvers + Querier + testutil
+  resolver/                 Pool de resolvers (TCP fallback, caché, coalescing) + Querier + testutil
   concurrency/              Fan-out acotado con rate limit opcional
   scope/                    ScopeGuard (autorización obligatoria)
   plugins/                  (reservado para plugins externos JSON-RPC)
-  reporting/                Render JSON/JSONL/MD/HTML/SARIF/terminal + Validate
+  reporting/                Render JSON/JSONL/MD/HTML/SARIF/CSV/terminal + Validate + stream JSONL
   registry/                 Registro de los 41 módulos built-in
   cli/                      Comandos Cobra
 modules/
@@ -237,7 +269,8 @@ Ver la tabla completa en [docs/modules/README.md](docs/modules/README.md).
 - Los hallazgos de takeover se marcan `potential`; nunca se confirma un takeover automáticamente.
 - Los arneses `attacks.*` solo operan contra el scope y cierran sockets/listeners al cancelar (`context.Context`) o al terminar la ventana `--timeout`.
 - `attacks.spoofing_sim` y `attacks.cache_poison` requieren `--extra resolver=<IP[:port]>` dentro del scope; si no se indica, se marcan como omitidos.
-- Sin telemetría silenciosa. Sin llamadas a terceros salvo `crt.sh` (módulos pasivos/CT), Team Cymru (ASN) y los endpoints DoH/DoT/DoQ que el operador configure o los NS del target.
+- Scope de red contenido: un CIDR objetivo debe estar dentro de un CIDR autorizado (no se aceptan superredes ni rangos solapados más amplios).
+- Sin telemetría silenciosa. Sin llamadas a terceros salvo `crt.sh`/CertSpotter (módulos pasivos/CT), Team Cymru (ASN), RDAP (incluido el bootstrap IANA si `rdap.org` falla) y los endpoints DoH/DoT/DoQ que el operador configure o los NS del target.
 
 ## Desarrollo
 

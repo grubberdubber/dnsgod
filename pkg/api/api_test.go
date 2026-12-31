@@ -20,6 +20,9 @@ func TestAPIKeyProtectsV1ButNotHealth(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("health = %d, want 200", rec.Code)
 	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Error("API responses must set X-Content-Type-Options: nosniff")
+	}
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/modules", nil))
@@ -41,5 +44,23 @@ func TestAPIKeyProtectsV1ButNotHealth(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("modules with wrong key = %d, want 401", rec.Code)
+	}
+}
+
+func TestScanContentType(t *testing.T) {
+	cases := map[string]string{
+		"csv":      "text/csv; charset=utf-8",
+		"html":     "text/html; charset=utf-8",
+		"md":       "text/markdown; charset=utf-8",
+		"sarif":    "application/sarif+json",
+		"jsonl":    "application/x-ndjson",
+		"terminal": "text/plain; charset=utf-8",
+		"json":     "application/json",
+		"":         "application/json",
+	}
+	for format, want := range cases {
+		if got := scanContentType(format); got != want {
+			t.Errorf("scanContentType(%q) = %q, want %q", format, got, want)
+		}
 	}
 }

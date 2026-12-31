@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -35,6 +36,32 @@ func TestDurationValue(t *testing.T) {
 	}
 }
 
+func TestTerminalColorEnabled(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	if !terminalColorEnabled(false, "", "terminal", true) {
+		t.Error("interactive terminal output should be colored by default")
+	}
+	if terminalColorEnabled(true, "", "terminal", true) {
+		t.Error("--no-color must disable color")
+	}
+	if terminalColorEnabled(false, "report.txt", "terminal", true) {
+		t.Error("output written with -o must not contain ANSI color")
+	}
+	if !terminalColorEnabled(false, "-", "terminal", true) {
+		t.Error("-o - writes to stdout and may be colored")
+	}
+	if terminalColorEnabled(false, "", "json", true) {
+		t.Error("non-terminal formats must not be colored")
+	}
+	if terminalColorEnabled(false, "", "terminal", false) {
+		t.Error("non-TTY stdout must not be colored")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if terminalColorEnabled(false, "", "terminal", true) {
+		t.Error("NO_COLOR must disable color")
+	}
+}
+
 func TestThresholdErrorExitCode(t *testing.T) {
 	var err error = &ThresholdError{Severity: models.SeverityHigh, Count: 2}
 	var ec interface{ ExitCode() int }
@@ -57,6 +84,7 @@ func TestShortFlagsAndCommands(t *testing.T) {
 		"modules": "m", "exclude": "x", "timeout": "t", "output": "o",
 		"format": "f", "concurrency": "T", "wordlist": "w", "resolvers": "r",
 		"list": "l", "min-severity": "", "fail-on": "", "no-color": "",
+		"stream": "", "details": "",
 	}
 	for name, want := range shorts {
 		fl := scan.Flags().Lookup(name)
@@ -76,5 +104,117 @@ func TestShortFlagsAndCommands(t *testing.T) {
 	// scan accepts a missing target so "-s domain" alone works.
 	if err := scan.Args(scan, []string{}); err != nil {
 		t.Errorf("scan must accept zero positional args: %v", err)
+	}
+}
+
+func TestFindingDiffKeyUsesCanonicalFingerprint(t *testing.T) {
+	a := models.NewFinding("assessment.mail", models.CategoryAssessment, models.SeverityHigh, "example.com",
+		"SPF allows all senders (+all)", "desc").WithAsset("mail.example.com")
+	b := models.NewFinding("enumeration.active", models.CategoryEnumeration, models.SeverityHigh, "example.com",
+		"SPF allows all senders (+all)", "desc").WithAsset("mail.example.com")
+	if findingDiffKey(a) != findingDiffKey(b) {
+		t.Errorf("equivalent findings from different modules must share diff key: %q vs %q", findingDiffKey(a), findingDiffKey(b))
+	}
+	legacy := models.Finding{Title: "SPF allows all senders (+all)", Target: "example.com", AffectedAsset: "mail.example.com"}
+	if findingDiffKey(legacy) != findingDiffKey(a) {
+		t.Errorf("legacy finding without fingerprint must use canonical key: %q vs %q", findingDiffKey(legacy), findingDiffKey(a))
+	}
+}
+
+func TestSortFindingsForListAndStatusValidation(t *testing.T) {
+	low := models.NewFinding("enumeration.srv", models.CategoryEnumeration, models.SeverityLow, "example.com", "Low", "d")
+	high := models.NewFinding("assessment.mail", models.CategoryAssessment, models.SeverityHigh, "example.com", "High", "d")
+	sorted := sortFindingsForList([]models.Finding{low, high})
+	if sorted[0].Severity != models.SeverityHigh {
+		t.Errorf("findings list must sort by severity: %+v", sorted)
+	}
+	if _, err := parseFindingStatus("verified"); err != nil {
+		t.Errorf("verified status rejected: %v", err)
+	}
+	if got, err := parseFindingStatus("NOT_APPLICABLE"); err != nil || got != "not_applicable" {
+		t.Errorf("not_applicable status = %q, %v", got, err)
+	}
+	if _, err := parseFindingStatus("bogus"); err == nil {
+		t.Error("invalid status must be rejected")
+	}
+	if s, err := parseFindingStatus(""); err != nil || s != "" {
+		t.Errorf("empty status should be allowed, got %q, %v", s, err)
+	}
+}
+
+func TestReportDocPreservesMetadataAndComputesSummary(t *testing.T) {
+	started := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	finished := started.Add(2 * time.Second)
+	doc := reportDoc{
+		Tool: "dnsgod", Version: "1.0.0", GeneratedAt: finished,
+		Target: models.Target{Domain: "example.com"}, Profile: "active", Scope: "example.com",
+		StartedAt: started, FinishedAt: finished,
+		Findings: []models.Finding{{
+			Title: "SPF missing", Module: "assessment.mail", Severity: models.SeverityMedium,
+			Target: "example.com", AffectedAsset: "example.com", Status: "potential",
+		}},
+	}
+	rep := doc.report()
+	if !rep.StartedAt.Equal(started) || !rep.FinishedAt.Equal(finished) {
+		t.Errorf("reportDoc lost scan timestamps: %+v", rep)
+	}
+	if rep.Summary.Total != 1 || rep.Summary.Occurrences != 1 || rep.Summary.UniqueAssets != 1 {
+		t.Errorf("summary not recomputed: %+v", rep.Summary)
+	}
+	if rep.Summary.BySeverity["medium"] != 1 || rep.Summary.ByStatus["potential"] != 1 {
+		t.Errorf("summary breakdown wrong: %+v", rep.Summary)
+	}
+}
+
+func TestStreamRequiresJSONLFormat(t *testing.T) {
+	flags := &scanFlags{format: "json", stream: true}
+	err := flags.execute(context.Background(), "example.com")
+	if err == nil || !strings.Contains(err.Error(), "--stream requires") {
+		t.Fatalf("execute error = %v, want --stream format validation", err)
+	}
+}
+
+func TestDiagnosticsCommandsRegistered(t *testing.T) {
+	root := NewRootCommand()
+	for _, name := range []string{"query", "typosquat", "resolve"} {
+		c, _, err := root.Find([]string{name})
+		if err != nil || c == root || c.Name() != name {
+			t.Errorf("command %q not registered (err=%v)", name, err)
+		}
+	}
+	qcmd, _, _ := root.Find([]string{"query"})
+	for _, flag := range []string{"type", "scope", "resolvers", "dnssec", "trace", "short", "json", "tcp", "doh", "dot"} {
+		if qcmd.Flags().Lookup(flag) == nil {
+			t.Errorf("query flag %q missing", flag)
+		}
+	}
+	if got, _, err := parseQType("aaaa"); err != nil || got != 28 {
+		t.Errorf("parseQType(aaaa) = %d, %v", got, err)
+	}
+	if _, _, err := parseQType("notatype"); err == nil {
+		t.Error("unknown type must fail")
+	}
+}
+
+func TestTyposquatCommandPassiveOutput(t *testing.T) {
+	root := NewRootCommand()
+	var out strings.Builder
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"typosquat", "example.com", "--max-per-fuzzer", "1"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("typosquat: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "examp1e.com") && !strings.Contains(text, "tld-swap") && !strings.Contains(text, "\t") {
+		t.Errorf("unexpected typosquat output: %s", text)
+	}
+	// Resolve without scope must fail.
+	root2 := NewRootCommand()
+	root2.SetOut(&strings.Builder{})
+	root2.SetErr(&strings.Builder{})
+	root2.SetArgs([]string{"typosquat", "example.com", "--resolve"})
+	if err := root2.Execute(); err == nil || !strings.Contains(err.Error(), "--scope") {
+		t.Errorf("expected --scope error, got %v", err)
 	}
 }

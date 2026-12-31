@@ -96,6 +96,9 @@ func TestEDNSCookiesVersionAndECS(t *testing.T) {
 			if f.EffectiveClassification() != models.ClassificationObservation {
 				t.Errorf("BADVERS classification = %s, want observation", f.EffectiveClassification())
 			}
+			if len(f.Evidence) == 0 || f.Evidence[0].Response != "BADVERS" {
+				t.Errorf("BADVERS evidence = %+v, want response BADVERS (not BADSIG)", f.Evidence)
+			}
 		}
 	}
 	if !found {
