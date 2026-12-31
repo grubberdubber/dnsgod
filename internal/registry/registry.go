@@ -13,6 +13,8 @@ import (
 	assessCNAMEChain "github.com/grubberdubber/dnsgod/modules/assessment/cname_chain"
 	assessDANE "github.com/grubberdubber/dnsgod/modules/assessment/dane"
 	assessDelegation "github.com/grubberdubber/dnsgod/modules/assessment/delegation"
+	assessDKIM "github.com/grubberdubber/dnsgod/modules/assessment/dkim"
+	assessDNSSECHygiene "github.com/grubberdubber/dnsgod/modules/assessment/dnssec_hygiene"
 	assessMail "github.com/grubberdubber/dnsgod/modules/assessment/mail"
 	assessRebinding "github.com/grubberdubber/dnsgod/modules/assessment/rebinding"
 	assessRegistrar "github.com/grubberdubber/dnsgod/modules/assessment/registrar"
@@ -95,6 +97,8 @@ func New() (*core.Registry, error) {
 		assessMail.New(),
 		assessRebinding.New(),
 		assessCacheSnoop.New(),
+		assessDKIM.New(),
+		assessDNSSECHygiene.New(),
 		assessResolverBench.New(),
 		assessRegistrar.New(),
 		assessSpoofing.New(),

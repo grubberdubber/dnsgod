@@ -161,3 +161,8 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 - `assessment.cache_snoop` (activo, assessment): cache snooping estilo dnsrecon. Envía consultas no recursivas (RD=0) de nombres dentro de scope a resolvers autorizados (`--resolvers` o `--extra resolver=IP[:puerto]`). Si el resolver responde desde caché, reporta hallazgo medio con evidencia. Configura nombres con `--extra snoop_names=www|mail|api` (evita comas porque el CLI separa valores).
 - `protocol.server_fingerprint` (activo, protocol): fingerprint estilo fpdns. Consulta `version.bind`, `hostname.bind` e `id.server` (CHAOS TXT), pide EDNS NSID, prueba EDNS versión 1 (espera BADVERS) y comprueba alcanzabilidad TCP. Reporta identidad expuesta y fallos TCP.
 - `protocol.dnssec`: añade revisión de `NSEC3PARAM`; iteraciones > 0 generan aviso y > 100 generan hallazgo medio por riesgo de agotamiento de CPU (CVE-2023-50868, RFC 9276 recomienda 0).
+
+## DKIM y higiene de claves DNSSEC
+
+- `assessment.dkim` (activo, assessment): descubre selectores DKIM comunes (o `--extra dkim_selectors=s1|s2` / `--wordlist`) y valida la clave pública. Detecta claves revocadas (`p=` vacío), claves RSA de menos de 1024 bits (medio) o menos de 2048 (bajo), claves Ed25519 mal formadas y claves RSA no parseables.
+- `assessment.dnssec_hygiene` (activo, assessment): revisa DNSKEY/DS. Detecta claves revocadas (flag REVOKE), protocolo distinto de 3, ausencia de SEP (KSK) o Zone Key, múltiples algoritmos (rollover) y DS con digest SHA-1 (bajo).
