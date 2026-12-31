@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
@@ -120,5 +121,114 @@ func TestDNSSECExcessiveNSEC3Iterations(t *testing.T) {
 	}
 	if it, _ := res.Data["nsec3_max_iterations"].(int); it != 150 {
 		t.Errorf("nsec3_max_iterations = %v, want 150", res.Data["nsec3_max_iterations"])
+	}
+}
+
+func dnssecECDSABaseKey() *dns.DNSKEY {
+	return &dns.DNSKEY{
+		Hdr:       dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 300},
+		Flags:     257,
+		Protocol:  3,
+		Algorithm: dns.ECDSAP256SHA256,
+		PublicKey: "AAAA",
+	}
+}
+
+func hasDNSFinding(res models.Result, titleSub string, sev models.Severity) bool {
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, titleSub) && f.Severity == sev {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDNSSECDSMatchAndMismatch(t *testing.T) {
+	key := dnssecECDSABaseKey()
+	ds := key.ToDS(dns.SHA256)
+	if ds == nil {
+		t.Fatal("ToDS returned nil")
+	}
+	match := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|DNSKEY": {key},
+		"example.com|DS":     {ds},
+	})}
+	res, err := New().Run(testCtx(t, match), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run match: %v", err)
+	}
+	if hasDNSFinding(res, "does not match", models.SeverityHigh) || hasDNSFinding(res, "Orphaned DS", models.SeverityHigh) {
+		t.Errorf("matching DS must not produce High chain findings: %+v", res.Findings)
+	}
+	bad := *ds
+	bad.Digest = "0000" + bad.Digest[4:]
+	mismatch := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|DNSKEY": {key},
+		"example.com|DS":     {&bad},
+	})}
+	res, err = New().Run(testCtx(t, mismatch), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run mismatch: %v", err)
+	}
+	if !hasDNSFinding(res, "does not match any published DNSKEY", models.SeverityHigh) {
+		t.Errorf("expected High DS mismatch, got %+v", res.Findings)
+	}
+}
+
+func TestDNSSECOrphanDS(t *testing.T) {
+	key := dnssecECDSABaseKey()
+	ds := key.ToDS(dns.SHA256)
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|DS": {ds},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !hasDNSFinding(res, "Orphaned DS record", models.SeverityHigh) {
+		t.Errorf("expected High orphan DS finding, got %+v", res.Findings)
+	}
+}
+
+func TestDNSSECSignatureWindowsAndWeakAlgorithm(t *testing.T) {
+	key := dnssecECDSABaseKey()
+	now := uint32(time.Now().Unix())
+	sig := func(exp, inc uint32, covered uint16) *dns.RRSIG {
+		return &dns.RRSIG{
+			Hdr:         dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 300},
+			TypeCovered: covered, Algorithm: dns.ECDSAP256SHA256, Labels: 2, OrigTtl: 300,
+			Expiration: exp, Inception: inc, KeyTag: key.KeyTag(), SignerName: "example.com.", Signature: "AAAA",
+		}
+	}
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|DNSKEY": {key},
+		"example.com|A": {
+			testutil.A("example.com", "203.0.113.10", 300),
+			sig(now-60, now-3600, dns.TypeA),
+			sig(now+3600, now+60, dns.TypeA),
+		},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !hasDNSFinding(res, "Expired RRSIG signature", models.SeverityHigh) {
+		t.Errorf("missing expired signature finding: %+v", res.Findings)
+	}
+	if !hasDNSFinding(res, "Premature RRSIG signature", models.SeverityMedium) {
+		t.Errorf("missing premature signature finding: %+v", res.Findings)
+	}
+
+	weakKey := dnssecECDSABaseKey()
+	weakKey.Algorithm = dns.RSASHA1
+	mock = &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|DNSKEY": {weakKey},
+	})}
+	res, err = New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run weak: %v", err)
+	}
+	if !hasDNSFinding(res, "Weak DNSSEC algorithm", models.SeverityMedium) {
+		t.Errorf("expected Medium weak algorithm finding, got %+v", res.Findings)
 	}
 }
