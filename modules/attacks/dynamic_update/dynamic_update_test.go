@@ -2,6 +2,7 @@ package dynamic_update
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"testing"
 
@@ -101,5 +102,78 @@ func TestDynamicUpdateRequiresScopeAndServer(t *testing.T) {
 		Extra: map[string]string{"update_server": "127.0.0.1:5353"},
 	}); err == nil {
 		t.Fatal("expected scope error")
+	}
+}
+
+func TestDynamicUpdateTCPFallback(t *testing.T) {
+	udpPC, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("udp listen: %v", err)
+	}
+	addr := udpPC.LocalAddr().String()
+	tcpLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = udpPC.Close()
+		t.Fatalf("tcp listen: %v", err)
+	}
+	t.Cleanup(func() { _ = udpPC.Close(); _ = tcpLn.Close() })
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, peer, rerr := udpPC.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			req := new(dns.Msg)
+			if req.Unpack(buf[:n]) != nil {
+				continue
+			}
+			resp := new(dns.Msg)
+			resp.SetReply(req)
+			resp.Truncated = true
+			if b, perr := resp.Pack(); perr == nil {
+				_, _ = udpPC.WriteTo(b, peer)
+			}
+		}
+	}()
+	go func() {
+		for {
+			conn, aerr := tcpLn.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var lb [2]byte
+				if _, err := c.Read(lb[:]); err != nil {
+					return
+				}
+				msg := make([]byte, binary.BigEndian.Uint16(lb[:]))
+				if _, err := c.Read(msg); err != nil {
+					return
+				}
+				req := new(dns.Msg)
+				if req.Unpack(msg) != nil {
+					return
+				}
+				resp := new(dns.Msg)
+				resp.SetReply(req)
+				b, perr := resp.Pack()
+				if perr != nil {
+					return
+				}
+				var l [2]byte
+				binary.BigEndian.PutUint16(l[:], uint16(len(b)))
+				_, _ = c.Write(append(l[:], b...))
+			}(conn)
+		}
+	}()
+	res := runProbe(t, addr)
+	if len(res.Findings) != 1 || res.Findings[0].Severity != models.SeverityHigh {
+		t.Fatalf("findings = %+v, want high finding via TCP fallback", res.Findings)
+	}
+	results, _ := res.Data["results"].([]map[string]any)
+	if len(results) != 1 || results[0]["network"] != "tcp" {
+		t.Errorf("results = %+v, want network=tcp", results)
 	}
 }

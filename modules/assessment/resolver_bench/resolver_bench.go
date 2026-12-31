@@ -81,6 +81,10 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
+	network := strings.ToLower(opts.ExtraValue("network", "udp"))
+	if network != "tcp" {
+		network = "udp"
+	}
 
 	findings := []models.Finding{}
 	results := []map[string]any{}
@@ -88,10 +92,11 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		if err := ctx.Err(); err != nil {
 			break
 		}
-		stat := bench(ctx, addr, domain, queries, concurrency, timeout)
+		stat := bench(ctx, addr, domain, queries, concurrency, timeout, network)
 		results = append(results, stat)
 		answered, _ := stat["answered"].(int)
 		sent, _ := stat["sent"].(int)
+		malformed, _ := stat["malformed"].(int)
 		rcodes, _ := stat["rcodes"].(map[string]int)
 		summary := fmt.Sprintf("Benchmark of %s with %d query(ies), concurrency %d: %d answered in %.2f ms, %.1f qps, p50 %.2f ms, p95 %.2f ms, max %.2f ms.",
 			addr, sent, concurrency, answered, stat["elapsed_ms"], stat["qps"], stat["p50_ms"], stat["p95_ms"], stat["max_ms"])
@@ -118,6 +123,12 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				fmt.Sprintf("%s answered %d of %d queries (%.1f%% loss) within %s. High loss can indicate overload, rate limiting or an unreliable path.", addr, answered, sent, lossPct, timeout)).
 				WithEvidence(evidence).WithTag("assessment", "benchmark", "loss"))
 		}
+		if malformed > 0 {
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,
+				"Resolver benchmark received invalid DNS responses",
+				fmt.Sprintf("%s returned %d response(s) with a mismatched transaction ID or question section.", addr, malformed)).
+				WithEvidence(evidence).WithTag("assessment", "benchmark", "malformed"))
+		}
 		if fail := rcodes["SERVFAIL"] + rcodes["REFUSED"] + rcodes["FORMERR"] + rcodes["NOTIMP"]; fail > 0 {
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
 				"Resolver benchmark returned failure rcodes",
@@ -133,6 +144,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		"domain":      domain,
 		"queries":     queries,
 		"concurrency": concurrency,
+		"network":     network,
 		"results":     results,
 	}
 	return utilities.Result(m.Name(), target, started, findings, data), nil
@@ -199,11 +211,12 @@ func collectServers(ctx context.Context, deps core.Deps, domain string, opts mod
 	return utilities.UniqueStrings(addrs), nil
 }
 
-func bench(ctx context.Context, server, domain string, queries, concurrency int, timeout time.Duration) map[string]any {
+func bench(ctx context.Context, server, domain string, queries, concurrency int, timeout time.Duration, network string) map[string]any {
 	type outcome struct {
-		lat   float64
-		rcode string
-		ok    bool
+		lat       float64
+		rcode     string
+		ok        bool
+		malformed bool
 	}
 	jobs := make(chan int)
 	outcomes := make(chan outcome, queries)
@@ -212,7 +225,7 @@ func bench(ctx context.Context, server, domain string, queries, concurrency int,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			client := &dns.Client{Net: "udp", Timeout: timeout}
+			client := &dns.Client{Net: network, Timeout: timeout}
 			for i := range jobs {
 				if ctx.Err() != nil {
 					outcomes <- outcome{}
@@ -227,6 +240,11 @@ func bench(ctx context.Context, server, domain string, queries, concurrency int,
 				lat := float64(time.Since(t0).Microseconds()) / 1000.0
 				if err != nil || resp == nil {
 					outcomes <- outcome{lat: lat}
+					continue
+				}
+				malformed := resp.Id != q.Id || len(resp.Question) == 0 || strings.TrimSuffix(strings.ToLower(resp.Question[0].Name), ".") != strings.TrimSuffix(strings.ToLower(qname), ".")
+				if malformed {
+					outcomes <- outcome{lat: lat, malformed: true}
 					continue
 				}
 				outcomes <- outcome{lat: lat, rcode: dns.RcodeToString[resp.Rcode], ok: true}
@@ -247,7 +265,12 @@ func bench(ctx context.Context, server, domain string, queries, concurrency int,
 	lats := []float64{}
 	rcodes := map[string]int{}
 	answered := 0
+	malformed := 0
 	for o := range outcomes {
+		if o.malformed {
+			malformed++
+			continue
+		}
 		if !o.ok {
 			continue
 		}
@@ -265,6 +288,7 @@ func bench(ctx context.Context, server, domain string, queries, concurrency int,
 		"server":     server,
 		"sent":       queries,
 		"answered":   answered,
+		"malformed":  malformed,
 		"rcodes":     rcodes,
 		"elapsed_ms": round2(elapsedMS),
 		"qps":        round2(qps),

@@ -156,22 +156,36 @@ func discoverServers(ctx context.Context, deps core.Deps, domain, explicit strin
 			continue
 		}
 		host := strings.TrimSuffix(strings.ToLower(ns.Ns), ".")
-		ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeA)
-		if qerr != nil {
-			continue
+		if ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeA); qerr == nil {
+			for _, ar := range ans {
+				a, ok := ar.(*dns.A)
+				if !ok {
+					continue
+				}
+				if err := deps.Guard.ValidateIP(a.A.String()); err != nil {
+					continue
+				}
+				addr := net.JoinHostPort(a.A.String(), "53")
+				if !seen[addr] {
+					seen[addr] = true
+					out = append(out, addr)
+				}
+			}
 		}
-		for _, ar := range ans {
-			a, ok := ar.(*dns.A)
-			if !ok {
-				continue
-			}
-			if err := deps.Guard.ValidateIP(a.A.String()); err != nil {
-				continue
-			}
-			addr := net.JoinHostPort(a.A.String(), "53")
-			if !seen[addr] {
-				seen[addr] = true
-				out = append(out, addr)
+		if ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeAAAA); qerr == nil {
+			for _, ar := range ans {
+				aaaa, ok := ar.(*dns.AAAA)
+				if !ok {
+					continue
+				}
+				if err := deps.Guard.ValidateIP(aaaa.AAAA.String()); err != nil {
+					continue
+				}
+				addr := net.JoinHostPort(aaaa.AAAA.String(), "53")
+				if !seen[addr] {
+					seen[addr] = true
+					out = append(out, addr)
+				}
 			}
 		}
 	}
@@ -187,41 +201,36 @@ func probe(ctx context.Context, server, domain string, timeout time.Duration) ma
 	// "Name is not in use" prerequisite only; no update RRs are sent, so an
 	// accepting server cannot modify any record.
 	msg.NameNotUsed([]dns.RR{&dns.ANY{Hdr: dns.RR_Header{Name: probeName, Rrtype: dns.TypeANY, Class: dns.ClassINET}}})
-	raw, err := msg.Pack()
-	if err != nil {
-		res["error"] = "pack: " + err.Error()
-		return res
-	}
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	conn, err := net.DialTimeout("udp", server, timeout)
+	client := &dns.Client{Net: "udp", Timeout: timeout}
+	resp, _, err := client.ExchangeContext(ctx, msg, server)
 	if err != nil {
 		res["error"] = err.Error()
 		return res
 	}
-	defer conn.Close()
-	deadline := time.Now().Add(timeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	_ = conn.SetDeadline(deadline)
-	if _, err := conn.Write(raw); err != nil {
-		res["error"] = err.Error()
+	if resp == nil {
+		res["error"] = "empty response"
 		return res
 	}
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
-		res["error"] = err.Error()
-		return res
-	}
-	resp := new(dns.Msg)
-	if err := resp.Unpack(buf[:n]); err != nil {
-		res["error"] = "unpack: " + err.Error()
-		return res
+	networkUsed := "udp"
+	if resp.Truncated {
+		tcpClient := &dns.Client{Net: "tcp", Timeout: timeout}
+		tcpResp, _, terr := tcpClient.ExchangeContext(ctx, msg, server)
+		if terr != nil {
+			res["error"] = "udp truncated; tcp retry: " + terr.Error()
+			return res
+		}
+		if tcpResp == nil {
+			res["error"] = "udp truncated; empty tcp response"
+			return res
+		}
+		resp = tcpResp
+		networkUsed = "tcp"
 	}
 	res["ok"] = true
+	res["network"] = networkUsed
 	res["rcode"] = dns.RcodeToString[resp.Rcode]
 	res["opcode"] = dns.OpcodeToString[resp.Opcode]
 	return res

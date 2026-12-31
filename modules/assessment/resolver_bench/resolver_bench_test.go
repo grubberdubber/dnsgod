@@ -2,6 +2,7 @@ package resolver_bench
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"testing"
 
@@ -108,5 +109,68 @@ func TestResolverBenchRequiresDomainScope(t *testing.T) {
 	ctx := core.WithDeps(context.Background(), core.Deps{Resolver: &testutil.MockQuerier{}, Guard: g, Log: zerolog.Nop()})
 	if _, err := New().Run(ctx, models.Target{Domain: "other.example"}, models.Options{}); err == nil {
 		t.Fatal("expected scope error")
+	}
+}
+
+func TestResolverBenchTCP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				for {
+					var lb [2]byte
+					if _, err := c.Read(lb[:]); err != nil {
+						return
+					}
+					msg := make([]byte, binary.BigEndian.Uint16(lb[:]))
+					if _, err := c.Read(msg); err != nil {
+						return
+					}
+					req := new(dns.Msg)
+					if req.Unpack(msg) != nil {
+						return
+					}
+					resp := new(dns.Msg)
+					resp.SetReply(req)
+					resp.Rcode = dns.RcodeNameError
+					b, perr := resp.Pack()
+					if perr != nil {
+						return
+					}
+					var l [2]byte
+					binary.BigEndian.PutUint16(l[:], uint16(len(b)))
+					if _, err := c.Write(append(l[:], b...)); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	g, err := scope.New([]string{"example.com"}, []string{"127.0.0.1/32"}, true)
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	ctx := core.WithDeps(context.Background(), core.Deps{Resolver: &testutil.MockQuerier{}, Guard: g, Log: zerolog.Nop()})
+	res, err := New().Run(ctx, models.Target{Domain: "example.com"}, models.Options{
+		Extra: map[string]string{"resolver": ln.Addr().String(), "queries": "5", "concurrency": "2", "network": "tcp"},
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	results, _ := res.Data["results"].([]map[string]any)
+	if len(results) != 1 || results[0]["answered"] != 5 {
+		t.Fatalf("results = %+v, want 5 answered", results)
+	}
+	if res.Data["network"] != "tcp" {
+		t.Errorf("network = %v, want tcp", res.Data["network"])
 	}
 }
