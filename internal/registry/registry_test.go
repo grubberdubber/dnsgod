@@ -13,8 +13,8 @@ func TestRegistryContainsNewModules(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 	all := reg.List()
-	if len(all) != 47 {
-		t.Errorf("module count = %d, want 47", len(all))
+	if len(all) != 49 {
+		t.Errorf("module count = %d, want 49", len(all))
 	}
 	want := []string{
 		"enumeration.srv", "enumeration.nsec3", "enumeration.hygiene", "enumeration.wildcard",
@@ -23,7 +23,7 @@ func TestRegistryContainsNewModules(t *testing.T) {
 		"assessment.cname_chain",
 		"assessment.dane", "assessment.mail",
 		"enumeration.passive_sources", "intelligence.typosquat",
-		"protocol.nbtns", "attacks.dns_tunnel", "attacks.dynamic_update", "assessment.resolver_bench",
+		"protocol.nbtns", "attacks.dns_tunnel", "attacks.dynamic_update", "assessment.resolver_bench", "assessment.cache_snoop", "protocol.server_fingerprint",
 		"assessment.delegation", "assessment.caa", "assessment.registrar", "assessment.amplification",
 	}
 	got := map[string]bool{}

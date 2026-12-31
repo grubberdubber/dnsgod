@@ -9,6 +9,7 @@ import (
 	assessAmplification "github.com/grubberdubber/dnsgod/modules/assessment/amplification"
 	assessCAA "github.com/grubberdubber/dnsgod/modules/assessment/caa"
 	assessCache "github.com/grubberdubber/dnsgod/modules/assessment/cache_security"
+	assessCacheSnoop "github.com/grubberdubber/dnsgod/modules/assessment/cache_snoop"
 	assessCNAMEChain "github.com/grubberdubber/dnsgod/modules/assessment/cname_chain"
 	assessDANE "github.com/grubberdubber/dnsgod/modules/assessment/dane"
 	assessDelegation "github.com/grubberdubber/dnsgod/modules/assessment/delegation"
@@ -53,6 +54,7 @@ import (
 	protoMDNS "github.com/grubberdubber/dnsgod/modules/protocol/mdns"
 	protoNAT64 "github.com/grubberdubber/dnsgod/modules/protocol/nat64"
 	protoNBTNS "github.com/grubberdubber/dnsgod/modules/protocol/nbtns"
+	protoServerFP "github.com/grubberdubber/dnsgod/modules/protocol/server_fingerprint"
 )
 
 // New builds a Registry with every built-in module registered.
@@ -80,6 +82,7 @@ func New() (*core.Registry, error) {
 		protoHTTPS.New(),
 		protoLLMNR.New(),
 		protoNBTNS.New(),
+		protoServerFP.New(),
 		protoMDNS.New(),
 		protoNAT64.New(),
 		assessZoneTransfer.New(),
@@ -91,6 +94,7 @@ func New() (*core.Registry, error) {
 		assessDelegation.New(),
 		assessMail.New(),
 		assessRebinding.New(),
+		assessCacheSnoop.New(),
 		assessResolverBench.New(),
 		assessRegistrar.New(),
 		assessSpoofing.New(),

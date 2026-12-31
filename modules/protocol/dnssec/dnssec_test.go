@@ -81,3 +81,44 @@ func TestDNSSECUnsignedZoneIsRecommendation(t *testing.T) {
 	}
 	t.Fatalf("unsigned finding missing: %+v", res.Findings)
 }
+
+func TestDNSSECExcessiveNSEC3Iterations(t *testing.T) {
+	key := &dns.DNSKEY{
+		Hdr:       dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 300},
+		Flags:     257,
+		Protocol:  3,
+		Algorithm: dns.ECDSAP256SHA256,
+		PublicKey: "AAAA",
+	}
+	param := &dns.NSEC3PARAM{
+		Hdr:        dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeNSEC3PARAM, Class: dns.ClassINET, Ttl: 300},
+		Hash:       1,
+		Flags:      0,
+		Iterations: 150,
+		SaltLength: 4,
+		Salt:       "A1B2C3D4",
+	}
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|DNSKEY":     {key},
+		"example.com|NSEC3PARAM": {param},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	found := false
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, "NSEC3") {
+			found = true
+			if f.Severity != models.SeverityMedium {
+				t.Errorf("NSEC3 finding severity = %s, want medium", f.Severity)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("expected NSEC3 finding, got %+v", res.Findings)
+	}
+	if it, _ := res.Data["nsec3_max_iterations"].(int); it != 150 {
+		t.Errorf("nsec3_max_iterations = %v, want 150", res.Data["nsec3_max_iterations"])
+	}
+}

@@ -155,3 +155,9 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 
 - `assessment.resolver_bench` (activo, assessment): benchmark estilo dnsperf contra resolvers autorizados (`--resolvers` o `--extra resolver=IP[:puerto]`). Configura `--extra queries=N`, `--extra concurrency=N` y `--extra network=udp|tcp`. Reporta QPS, latencia mínima/media/p50/p95/p99/máxima, pérdida de consultas, respuestas inválidas y códigos de respuesta. No envía tráfico a resolvers fuera de scope.
 - `assessment.takeover` amplía la detección de takeover a registros MX: si un intercambiador de correo del dominio no resuelve, reporta un hallazgo alto y potencial de interceptación de correo por MX colgante.
+
+## Cache snooping, fingerprinting y endurecimiento NSEC3
+
+- `assessment.cache_snoop` (activo, assessment): cache snooping estilo dnsrecon. Envía consultas no recursivas (RD=0) de nombres dentro de scope a resolvers autorizados (`--resolvers` o `--extra resolver=IP[:puerto]`). Si el resolver responde desde caché, reporta hallazgo medio con evidencia. Configura nombres con `--extra snoop_names=www|mail|api` (evita comas porque el CLI separa valores).
+- `protocol.server_fingerprint` (activo, protocol): fingerprint estilo fpdns. Consulta `version.bind`, `hostname.bind` e `id.server` (CHAOS TXT), pide EDNS NSID, prueba EDNS versión 1 (espera BADVERS) y comprueba alcanzabilidad TCP. Reporta identidad expuesta y fallos TCP.
+- `protocol.dnssec`: añade revisión de `NSEC3PARAM`; iteraciones > 0 generan aviso y > 100 generan hallazgo medio por riesgo de agotamiento de CPU (CVE-2023-50868, RFC 9276 recomienda 0).

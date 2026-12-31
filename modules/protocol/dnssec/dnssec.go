@@ -215,6 +215,41 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			WithReference("CWE-200", "RFC 4035").WithTag("dnssec", "enumeration"))
 	}
 
+	// NSEC3PARAM hardening: high iteration counts amplify validator CPU work
+	// (CVE-2023-50868) and RFC 9276 recommends zero iterations.
+	ns3Ans, _ := deps.Resolver.Query(ctx, domain, dns.TypeNSEC3PARAM)
+	nsec3Params := []string{}
+	maxIter := 0
+	for _, rr := range ns3Ans {
+		p, ok := rr.(*dns.NSEC3PARAM)
+		if !ok {
+			continue
+		}
+		nsec3Params = append(nsec3Params, fmt.Sprintf("hash=%d flags=%d iterations=%d salt=%q", p.Hash, p.Flags, p.Iterations, p.Salt))
+		if int(p.Iterations) > maxIter {
+			maxIter = int(p.Iterations)
+		}
+	}
+	if len(nsec3Params) > 0 {
+		data["nsec3param"] = nsec3Params
+		data["nsec3_max_iterations"] = maxIter
+		if maxIter > 0 {
+			severity := models.SeverityLow
+			title := "NSEC3 iterations above RFC 9276 recommendation"
+			if maxIter > 100 {
+				severity = models.SeverityMedium
+				title = "Excessive NSEC3 iteration count"
+			}
+			findings = append(findings, models.NewFinding(m.Name(), m.Category(), severity, domain,
+				title,
+				fmt.Sprintf("NSEC3PARAM advertises %d iteration(s) (%s). Non-zero NSEC3 iterations increase validator CPU cost and enable CPU-exhaustion attacks (for example CVE-2023-50868). RFC 9276 recommends iterations=0.", maxIter, strings.Join(nsec3Params, "; "))).
+				WithEvidence(utilities.Evidence(domain, "NSEC3PARAM", strings.Join(nsec3Params, "; "))).
+				WithRemediation("Set NSEC3 iterations to 0 (RFC 9276) and reduce the salt/rotation burden; keep validator load low.").
+				WithReference("RFC 9276", "CVE-2023-50868").
+				WithTag("dnssec", "nsec3", "hardening"))
+		}
+	}
+
 	data["dnssec_enabled"] = dnskeyPresent
 	return utilities.Result(m.Name(), target, started, findings, data), nil
 }
