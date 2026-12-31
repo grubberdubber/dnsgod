@@ -28,7 +28,7 @@ func (m *Module) Category() models.Category { return models.CategoryAssessment }
 func (m *Module) Mode() models.Mode         { return models.ModeAssessment }
 func (m *Module) Tier() models.Tier         { return models.TierActive }
 func (m *Module) Description() string {
-	return "Subdomain takeover assessment: dangling CNAME/NS detection with hosting-provider fingerprints (potential findings, never auto-verified)."
+	return "Subdomain and email takeover assessment: dangling CNAME/NS/MX detection with hosting-provider fingerprints (potential findings, never auto-verified)."
 }
 
 // Run evaluates takeover candidates.
@@ -147,10 +147,49 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 			WithReference("CWE-350").WithTag("takeover", "dangling-ns"))
 	}
 
+	// Dangling MX check (email takeover).
+	mxAns, _ := deps.Resolver.Query(ctx, domain, dns.TypeMX)
+	danglingMX := []string{}
+	for _, rr := range mxAns {
+		mx, ok := rr.(*dns.MX)
+		if !ok {
+			continue
+		}
+		host := strings.TrimSuffix(strings.ToLower(mx.Mx), ".")
+		if host == "" || host == "." {
+			continue
+		}
+		if !resolves(ctx, deps, host) {
+			danglingMX = append(danglingMX, host)
+		}
+	}
+	danglingMX = utilities.UniqueStrings(danglingMX)
+	if len(danglingMX) > 0 {
+		providerName := ""
+		for _, host := range danglingMX {
+			if p, matched := fingerprint.MatchCNAME(host); matched {
+				providerName = p.Name
+				break
+			}
+		}
+		title := "Potential email takeover via dangling MX"
+		if providerName != "" {
+			title = "Potential email takeover via dangling MX (" + providerName + ")"
+		}
+		findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityHigh, domain,
+			title,
+			fmt.Sprintf("MX records for %s point to mail exchangers that do not resolve: %s. An attacker who registers or claims those hostnames can receive or intercept email for the domain. Confirm out-of-band before claiming.", domain, strings.Join(danglingMX, ", "))).
+			WithStatus("potential").
+			WithEvidence(utilities.Evidence(domain, "MX", strings.Join(danglingMX, ", "))).
+			WithReference("CWE-350").
+			WithTag("takeover", "dangling-mx", "email"))
+	}
+
 	data := map[string]any{
 		"names_checked": names,
 		"cnames":        cnameData,
 		"dangling_ns":   danglingNS,
+		"dangling_mx":   danglingMX,
 	}
 	return utilities.Result(m.Name(), target, started, findings, data), nil
 }

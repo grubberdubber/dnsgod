@@ -95,3 +95,57 @@ func TestTakeoverNoFindingsWhenResolving(t *testing.T) {
 		t.Errorf("expected no findings for resolving CNAME, got %+v", res.Findings)
 	}
 }
+
+func TestTakeoverDanglingMX(t *testing.T) {
+	guard, err := scope.New([]string{"example.com"}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := map[string][]dns.RR{
+		"example.com|MX": {
+			&dns.MX{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 300}, Preference: 10, Mx: "mail.dangling-mx.test."},
+		},
+	}
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(records)}
+	ctx := core.WithDeps(context.Background(), core.Deps{Resolver: mock, Guard: guard, Log: zerolog.Nop()})
+	res, err := New().Run(ctx, models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	found := false
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, "dangling MX") {
+			found = true
+			if f.Severity != models.SeverityHigh || f.Status != "potential" {
+				t.Errorf("dangling MX finding = %s/%s, want high/potential", f.Severity, f.Status)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("expected dangling MX finding, got %+v", res.Findings)
+	}
+}
+
+func TestTakeoverNoDanglingMXWhenResolving(t *testing.T) {
+	guard, err := scope.New([]string{"example.com"}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := map[string][]dns.RR{
+		"example.com|MX": {
+			&dns.MX{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 300}, Preference: 10, Mx: "mail.example.com."},
+		},
+		"mail.example.com|A": {testutil.A("mail.example.com", "203.0.113.20", 300)},
+	}
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(records)}
+	ctx := core.WithDeps(context.Background(), core.Deps{Resolver: mock, Guard: guard, Log: zerolog.Nop()})
+	res, err := New().Run(ctx, models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, f := range res.Findings {
+		if strings.Contains(f.Title, "dangling MX") {
+			t.Errorf("unexpected dangling MX finding: %+v", f)
+		}
+	}
+}

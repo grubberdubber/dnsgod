@@ -150,3 +150,8 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 
 - `attacks.dns_tunnel` (controlado, `--profile attack`): harness local de túnel/exfiltración/C2. Escucha en UDP (`--extra listen=127.0.0.1:0`), decodifica etiquetas Base32 de consultas del dominio autorizado, devuelve TXT configurable (`tunnel_txt`) y hace una prueba de ida y vuelta con `tunnel_payload`. Cierra el socket al terminar o cancelar. Es una prueba de laboratorio; no es una intrusión real.
 - `attacks.dynamic_update` (controlado, `--profile attack`): prueba RFC 2136 no destructiva. Envía un UPDATE solo con el prerequisito "nombre no existe" para un nombre aleatorio, sin secciones de actualización. Un servidor que acepta updates responde `NOERROR`; uno restringido responde `REFUSED`/`NOTAUTH`. Nunca modifica registros. Usa `--extra update_server=IP[:puerto]` o descubre los NS del dominio.
+
+## Evaluación de rendimiento y takeover de correo
+
+- `assessment.resolver_bench` (activo, assessment): benchmark estilo dnsperf contra resolvers autorizados (`--resolvers` o `--extra resolver=IP[:puerto]`). Configura `--extra queries=N` y `--extra concurrency=N`. Reporta QPS, latencia mínima/media/p50/p95/p99/máxima, pérdida de consultas y códigos de respuesta. No envía tráfico a resolvers fuera de scope.
+- `assessment.takeover` amplía la detección de takeover a registros MX: si un intercambiador de correo del dominio no resuelve, reporta un hallazgo alto y potencial de interceptación de correo por MX colgante.

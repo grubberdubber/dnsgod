@@ -15,6 +15,7 @@ import (
 	assessMail "github.com/grubberdubber/dnsgod/modules/assessment/mail"
 	assessRebinding "github.com/grubberdubber/dnsgod/modules/assessment/rebinding"
 	assessRegistrar "github.com/grubberdubber/dnsgod/modules/assessment/registrar"
+	assessResolverBench "github.com/grubberdubber/dnsgod/modules/assessment/resolver_bench"
 	assessSpoofing "github.com/grubberdubber/dnsgod/modules/assessment/spoofing"
 	assessTakeover "github.com/grubberdubber/dnsgod/modules/assessment/takeover"
 	assessZoneTransfer "github.com/grubberdubber/dnsgod/modules/assessment/zone_transfer"
@@ -90,6 +91,7 @@ func New() (*core.Registry, error) {
 		assessDelegation.New(),
 		assessMail.New(),
 		assessRebinding.New(),
+		assessResolverBench.New(),
 		assessRegistrar.New(),
 		assessSpoofing.New(),
 		assessTakeover.New(),
