@@ -25,10 +25,26 @@ func TestGenerateProducesVariantsAndNoDuplicates(t *testing.T) {
 		seen[v.Domain] = true
 		fuzzers[v.Fuzzer]++
 	}
-	for _, f := range []string{"homoglyph", "bitsquatting", "omission", "repetition", "replacement", "transposition", "hyphenation", "tld-swap", "subdomain"} {
+	for _, f := range []string{"homoglyph", "bitsquatting", "omission", "repetition", "replacement", "transposition", "hyphenation", "tld-swap", "subdomain", "idn-homograph", "combosquatting"} {
 		if fuzzers[f] == 0 {
 			t.Errorf("fuzzer %q produced no variants", f)
 		}
+	}
+}
+
+func TestGenerateIDNVariantsUsePunycode(t *testing.T) {
+	vs := Generate("example.com", Options{})
+	found := false
+	for _, v := range vs {
+		if v.Fuzzer == "idn-homograph" {
+			if !strings.HasPrefix(v.Domain, "xn--") || v.Unicode == "" {
+				t.Errorf("idn variant = %+v, want punycode domain and unicode field", v)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no idn-homograph variants generated")
 	}
 }
 
@@ -46,5 +62,17 @@ func TestGenerateLimitsAndInvalidInput(t *testing.T) {
 		if counts[v.Fuzzer] > 1 {
 			t.Errorf("fuzzer %s exceeded max 1", v.Fuzzer)
 		}
+	}
+}
+
+func TestPunycodeKnownVectors(t *testing.T) {
+	cases := map[string]string{"bücher": "bcher-kva", "münchen": "mnchen-3ya"}
+	for in, want := range cases {
+		if got := punycodeEncode(in); got != want {
+			t.Errorf("punycodeEncode(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := toASCII("example.com"); got != "example.com" {
+		t.Errorf("ASCII domain changed: %q", got)
 	}
 }

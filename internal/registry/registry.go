@@ -49,6 +49,7 @@ import (
 	protoLLMNR "github.com/grubberdubber/dnsgod/modules/protocol/llmnr"
 	protoMDNS "github.com/grubberdubber/dnsgod/modules/protocol/mdns"
 	protoNAT64 "github.com/grubberdubber/dnsgod/modules/protocol/nat64"
+	protoNBTNS "github.com/grubberdubber/dnsgod/modules/protocol/nbtns"
 )
 
 // New builds a Registry with every built-in module registered.
@@ -75,6 +76,7 @@ func New() (*core.Registry, error) {
 		protoEDNS.New(),
 		protoHTTPS.New(),
 		protoLLMNR.New(),
+		protoNBTNS.New(),
 		protoMDNS.New(),
 		protoNAT64.New(),
 		assessZoneTransfer.New(),

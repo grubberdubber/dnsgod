@@ -10,8 +10,9 @@ import (
 
 // Variant is one generated lookalike domain.
 type Variant struct {
-	Domain string `json:"domain"`
-	Fuzzer string `json:"fuzzer"`
+	Domain  string `json:"domain"`
+	Fuzzer  string `json:"fuzzer"`
+	Unicode string `json:"unicode,omitempty"`
 }
 
 // Options limits generation noise.
@@ -43,6 +44,17 @@ var keyboard = map[rune]string{
 }
 
 var insertChars = []rune("abcdefghijklmnopqrstuvwxyz0123456789-")
+
+// idnConfusables maps Latin letters to visually similar Cyrillic letters.
+var idnConfusables = map[rune]rune{
+	'a': 'а', 'e': 'е', 'o': 'о', 'p': 'р', 'c': 'с', 'y': 'у',
+	'x': 'х', 'i': 'і', 'j': 'ј', 's': 'ѕ', 'd': 'ԁ', 'q': 'ԛ', 'w': 'ԝ',
+}
+
+var comboKeywords = []string{
+	"login", "secure", "verify", "account", "update", "support", "pay",
+	"auth", "app", "online", "shop", "portal", "admin",
+}
 
 // Generate returns unique variants of domain preserving deterministic order.
 func Generate(domain string, opts Options) []Variant {
@@ -78,6 +90,22 @@ func Generate(domain string, opts Options) []Variant {
 		out = append(out, Variant{Domain: candidate, Fuzzer: fuzzer})
 	}
 	counts := map[string]int{}
+	addIDN := func(unicodeDomain string) {
+		if opts.MaxPerFuzzer > 0 && counts["idn-homograph"] >= opts.MaxPerFuzzer {
+			return
+		}
+		ascii := toASCII(unicodeDomain)
+		if ascii == "" || ascii == unicodeDomain {
+			return
+		}
+		candidate := strings.ToLower(strings.TrimSpace(ascii))
+		if candidate == domain || seen[candidate] || strings.Contains(candidate, "..") {
+			return
+		}
+		seen[candidate] = true
+		counts["idn-homograph"]++
+		out = append(out, Variant{Domain: candidate, Fuzzer: "idn-homograph", Unicode: unicodeDomain})
+	}
 
 	runes := []rune(base)
 	// Homoglyphs.
@@ -131,6 +159,32 @@ func Generate(domain string, opts Options) []Variant {
 			cand := strings.ReplaceAll(string(cp)+"."+tld, "--", "-")
 			add(cand, "insertion", counts)
 		}
+	}
+	// IDN homograph variants using confusable characters and punycode.
+	for i, r := range runes {
+		if cyr, ok := idnConfusables[r]; ok {
+			cp := append([]rune(nil), runes...)
+			cp[i] = cyr
+			addIDN(string(cp) + "." + tld)
+		}
+	}
+	allCyr := make([]rune, len(runes))
+	changed := false
+	for i, r := range runes {
+		if cyr, ok := idnConfusables[r]; ok {
+			allCyr[i] = cyr
+			changed = true
+		} else {
+			allCyr[i] = r
+		}
+	}
+	if changed {
+		addIDN(string(allCyr) + "." + tld)
+	}
+	// Combosquatting: brand combined with common bait words.
+	for _, kw := range comboKeywords {
+		add(base+"-"+kw+"."+tld, "combosquatting", counts)
+		add(kw+"-"+base+"."+tld, "combosquatting", counts)
 	}
 	// TLD swaps.
 	for _, t := range tlds {

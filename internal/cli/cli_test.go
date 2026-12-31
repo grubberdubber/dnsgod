@@ -176,7 +176,7 @@ func TestStreamRequiresJSONLFormat(t *testing.T) {
 
 func TestDiagnosticsCommandsRegistered(t *testing.T) {
 	root := NewRootCommand()
-	for _, name := range []string{"query", "typosquat", "resolve", "resolvers"} {
+	for _, name := range []string{"query", "typosquat", "resolve", "resolvers", "analyze"} {
 		c, _, err := root.Find([]string{name})
 		if err != nil || c == root || c.Name() != name {
 			t.Errorf("command %q not registered (err=%v)", name, err)
@@ -195,6 +195,16 @@ func TestDiagnosticsCommandsRegistered(t *testing.T) {
 	rcmd2, _, _ := root.Find([]string{"resolvers", "check"})
 	if rcmd2.Name() != "check" || rcmd2.Flags().Lookup("clean-only") == nil || rcmd2.Flags().Lookup("reference") == nil {
 		t.Errorf("resolvers check subcommand or flags missing")
+	}
+	acmd, _, _ := root.Find([]string{"analyze"})
+	if acmd.Name() != "analyze" || acmd.Flags().Lookup("json") == nil {
+		t.Error("analyze command or flags missing")
+	}
+	if q, ok := parseAnalyzeLine("1700000000 10.0.0.5 mf4xg5dfozsxe3lbnbsxq2lomfxw4zlja.example.com NXDOMAIN"); !ok || q.Client != "10.0.0.5" || q.Rcode != "NXDOMAIN" || q.Time.IsZero() {
+		t.Errorf("parseAnalyzeLine text = %+v ok=%v", q, ok)
+	}
+	if q, ok := parseAnalyzeLine(`{"time":1700000000,"client":"10.0.0.5","qname":"www.example.com","rcode":"NOERROR"}`); !ok || q.QName != "www.example.com" || q.Client != "10.0.0.5" {
+		t.Errorf("parseAnalyzeLine json = %+v ok=%v", q, ok)
 	}
 	if got, _, err := parseQType("aaaa"); err != nil || got != 28 {
 		t.Errorf("parseQType(aaaa) = %d, %v", got, err)

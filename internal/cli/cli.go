@@ -88,6 +88,7 @@ Quick examples (short flags, nmap-style):
 	root.AddCommand(newTyposquatCommand())
 	root.AddCommand(newResolveCommand())
 	root.AddCommand(newResolversCommand())
+	root.AddCommand(newAnalyzeCommand())
 	return root
 }
 

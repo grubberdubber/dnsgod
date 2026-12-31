@@ -278,12 +278,13 @@ explicit authorized --scope are queried.`,
 			type row struct {
 				Domain  string   `json:"domain"`
 				Fuzzer  string   `json:"fuzzer"`
+				Unicode string   `json:"unicode,omitempty"`
 				Allowed bool     `json:"in_scope,omitempty"`
 				IPs     []string `json:"ips,omitempty"`
 			}
 			rows := make([]row, len(variants))
 			for i, v := range variants {
-				rows[i] = row{Domain: v.Domain, Fuzzer: v.Fuzzer}
+				rows[i] = row{Domain: v.Domain, Fuzzer: v.Fuzzer, Unicode: v.Unicode}
 			}
 			outOfScope := 0
 			if resolve {
@@ -342,6 +343,9 @@ explicit authorized --scope are queried.`,
 			}
 			for _, r := range rows {
 				line := fmt.Sprintf("%s\t%s", r.Domain, r.Fuzzer)
+				if r.Unicode != "" {
+					line += "\t" + r.Unicode
+				}
 				if resolve {
 					if !r.Allowed {
 						line += "\tout-of-scope"

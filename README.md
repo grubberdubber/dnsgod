@@ -54,7 +54,7 @@ cat hosts.txt | ./bin/dnsgod resolve --list - -s example.com -t A,AAAA,CNAME
 ```
 
 - `query` soporta UDP/TCP, DoH (`--doh`), DoT (`--dot`) y DoQ (`--doq`); imprime cabecera tipo dig, secciones ANSWER/AUTHORITY/ADDITIONAL, estado DNSSEC (`secure`/`insecure`/`bogus`, con comprobación DS/DNSKEY/RRSIG) y `--trace` muestra NS/DS en cada sufijo.
-- `typosquat` genera variantes homoglyph, bitsquatting, omisión, repetición, reemplazo, transposición, inserción, guion y cambio de TLD; `--resolve` solo consulta variantes dentro de `--scope`.
+- `typosquat` genera variantes homoglyph, bitsquatting, omisión, repetición, reemplazo, transposición, inserción, guion, cambio de TLD, combosquatting e IDN/homógrafo con punycode (`idn-homograph`); `--resolve` solo consulta variantes dentro de `--scope`.
 - `resolve` consulta varios hosts y tipos con concurrencia configurable (`-T`), salida texto/JSONL/JSON, detecta CDN por CNAME (`cdn`), filtra respuestas wildcard con `--filter-wildcard` y omite hosts fuera de scope.
 
 ## Validar resolvers públicos (dnsvalidator-style)
@@ -66,6 +66,16 @@ cat hosts.txt | ./bin/dnsgod resolve --list - -s example.com -t A,AAAA,CNAME
 ```
 
 - `resolvers check` marca cada resolver como `clean`, `nxdomain_hijack`, `mismatch` o `failed`; `--clean-only` imprime solo direcciones confiables y `--json` da el detalle.
+
+## Análisis pasivo de tráfico DNS (Zeek/RITA-style)
+
+```bash
+# Lee logs de consultas (texto o JSONL) sin enviar tráfico a la red
+cat dns.log | ./bin/dnsgod analyze --list -
+./bin/dnsgod analyze 1700000000 10.0.0.5 mf4xg5dfozsxe3lbnbsxq2lomfxw4zlja.example.com NXDOMAIN
+```
+
+- `analyze` calcula entropía de etiquetas, longitudes, ratios Base32/Base64/hex, heurísticas DGA, fan-out de subdominios, ratio NXDOMAIN y periodicidad (beaconing). Salida texto o `--json`.
 
 ## Uso rápido
 
