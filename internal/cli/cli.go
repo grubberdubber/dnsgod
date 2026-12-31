@@ -629,15 +629,20 @@ Examples:
 				enc.SetIndent("", "  ")
 				return enc.Encode(map[string]any{"count": len(rows), "modules": rows})
 			}
-			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "NAME\tCATEGORY\tTIER\tMODE\tDESCRIPTION")
-			for i, r := range rows {
-				if i > 0 {
-					fmt.Fprintln(w)
+			nameWidth := len("NAME")
+			for _, r := range rows {
+				if len(r.Name) > nameWidth {
+					nameWidth = len(r.Name)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Category, r.Tier, r.Mode, r.Description)
 			}
-			return w.Flush()
+			fmt.Printf("%-*s  %-11s  %-8s  %-11s  %s\n", nameWidth, "NAME", "CATEGORY", "TIER", "MODE", "DESCRIPTION")
+			for i, r := range rows {
+				fmt.Printf("%-*s  %-11s  %-8s  %-11s  %s\n", nameWidth, r.Name, r.Category, r.Tier, r.Mode, r.Description)
+				if i < len(rows)-1 {
+					fmt.Println()
+				}
+			}
+			return nil
 		},
 	}
 	listCmd.Flags().StringSliceVarP(&listCategory, "category", "C", nil, "filter by category (enum, protocol, assessment, attack, intelligence, all)")
