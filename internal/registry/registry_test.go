@@ -13,8 +13,8 @@ func TestRegistryContainsNewModules(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 	all := reg.List()
-	if len(all) != 44 {
-		t.Errorf("module count = %d, want 44", len(all))
+	if len(all) != 46 {
+		t.Errorf("module count = %d, want 46", len(all))
 	}
 	want := []string{
 		"enumeration.srv", "enumeration.nsec3", "enumeration.hygiene", "enumeration.wildcard",
@@ -23,7 +23,7 @@ func TestRegistryContainsNewModules(t *testing.T) {
 		"assessment.cname_chain",
 		"assessment.dane", "assessment.mail",
 		"enumeration.passive_sources", "intelligence.typosquat",
-		"protocol.nbtns",
+		"protocol.nbtns", "attacks.dns_tunnel", "attacks.dynamic_update",
 		"assessment.delegation", "assessment.caa", "assessment.registrar", "assessment.amplification",
 	}
 	got := map[string]bool{}
@@ -63,8 +63,8 @@ func TestProfilesGateAttackModules(t *testing.T) {
 			controlled++
 		}
 	}
-	if controlled != 4 {
-		t.Errorf("attack profile controlled modules = %d, want 4", controlled)
+	if controlled != 6 {
+		t.Errorf("attack profile controlled modules = %d, want 6", controlled)
 	}
 	passive, _ := engine.Select(reg, "passive", nil)
 	for _, m := range passive {

@@ -145,3 +145,8 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 - `protocol.nbtns` (activo): envía una consulta NBSTAT (NBT-NS/UDP 137) al enlace local (`nbtns_addr`, por defecto 255.255.255.255:137) y reporta respondedores, nombres NetBIOS y precondición de poisoning/relay NTLM. Un responder local es una exposición, no una intrusión confirmada.
 - `dnsgod analyze` (pasivo, sin red): analiza logs de consultas (texto, TSV o JSONL) y detecta etiquetas Base32/Base64/hex de alta entropía, patrones DGA, fan-out de subdominios, ratio NXDOMAIN alto y beaconing periódico por cliente/dominio base.
 - `typosquat` añade variantes `idn-homograph` (confusables cirílicos + punycode `xn--`) y `combosquatting` (marca + palabra de señuelo).
+
+## Ataques controlados adicionales
+
+- `attacks.dns_tunnel` (controlado, `--profile attack`): harness local de túnel/exfiltración/C2. Escucha en UDP (`--extra listen=127.0.0.1:0`), decodifica etiquetas Base32 de consultas del dominio autorizado, devuelve TXT configurable (`tunnel_txt`) y hace una prueba de ida y vuelta con `tunnel_payload`. Cierra el socket al terminar o cancelar. Es una prueba de laboratorio; no es una intrusión real.
+- `attacks.dynamic_update` (controlado, `--profile attack`): prueba RFC 2136 no destructiva. Envía un UPDATE solo con el prerequisito "nombre no existe" para un nombre aleatorio, sin secciones de actualización. Un servidor que acepta updates responde `NOERROR`; uno restringido responde `REFUSED`/`NOTAUTH`. Nunca modifica registros. Usa `--extra update_server=IP[:puerto]` o descubre los NS del dominio.

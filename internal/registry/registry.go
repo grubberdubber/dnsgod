@@ -19,6 +19,8 @@ import (
 	assessTakeover "github.com/grubberdubber/dnsgod/modules/assessment/takeover"
 	assessZoneTransfer "github.com/grubberdubber/dnsgod/modules/assessment/zone_transfer"
 	attackCachePoison "github.com/grubberdubber/dnsgod/modules/attacks/cache_poison"
+	attackDNSTunnel "github.com/grubberdubber/dnsgod/modules/attacks/dns_tunnel"
+	attackDNSUpdate "github.com/grubberdubber/dnsgod/modules/attacks/dynamic_update"
 	attackMITM "github.com/grubberdubber/dnsgod/modules/attacks/mitm_dns"
 	attackRebinding "github.com/grubberdubber/dnsgod/modules/attacks/rebinding"
 	attackSpoofingSim "github.com/grubberdubber/dnsgod/modules/attacks/spoofing_sim"
@@ -95,6 +97,8 @@ func New() (*core.Registry, error) {
 		attackSpoofingSim.New(),
 		attackCachePoison.New(),
 		attackRebinding.New(),
+		attackDNSTunnel.New(),
+		attackDNSUpdate.New(),
 		intelASN.New(),
 		intelCertificates.New(),
 		intelCloud.New(),
