@@ -133,5 +133,9 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 
 ## Fuentes pasivas y typosquat
 
-- `enumeration.passive_sources` (pasivo): agrega subdominios de HackerTarget, Anubis y URLScan en paralelo; cada fuente falla de forma aislada y sus errores quedan en `warnings`/`data.source_errors`. Un solo hallazgo `inventory` con conteo y muestra; lista completa en `data.subdomains` y reparto en `data.by_source`.
+- `enumeration.passive_sources` (pasivo): agrega subdominios de HackerTarget, Anubis, URLScan, Wayback Machine y AlienVault OTX en paralelo, y de Chaos si se pasa `chaos_api_key` (opcional `otx_api_key` para OTX); cada fuente falla de forma aislada y sus errores quedan en `warnings`/`data.source_errors`. Un solo hallazgo `inventory` con conteo y muestra; lista completa en `data.subdomains` y reparto en `data.by_source`.
 - `intelligence.typosquat` (pasivo): genera variantes `homoglyph`, `bitsquatting`, `omission`, `repetition`, `replacement`, `transposition`, `insertion`, `hyphenation`, `tld-swap` y `subdomain` (con `--extra include_subdomains=true`). No resuelve dominios parecidos salvo que el operador los incluya en el scope; la CLI `dnsgod typosquat --resolve -s ...` solo consulta variantes permitidas.
+
+## Validación de resolvers (CLI)
+
+`dnsgod resolvers check --list resolvers.txt -s example.com` consulta un dominio autorizado con cada resolver y lo compara con el resolver de referencia (`--reference`, por defecto `1.1.1.1`). También consulta un nombre aleatorio en `.invalid` para detectar secuestro de NXDOMAIN. Estados: `clean`, `nxdomain_hijack`, `mismatch`, `failed`. `--clean-only` genera una lista limpia para massdns/resolve; `--json` devuelve detalle y `--allow-private` permite resolvers de laboratorio.

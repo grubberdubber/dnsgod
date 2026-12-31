@@ -57,6 +57,7 @@ func newQueryCommand() *cobra.Command {
 		timeout      time.Duration
 		dohEndpoint  string
 		dotAddr      string
+		doqAddr      string
 	)
 	cmd := &cobra.Command{
 		Use:   "query <name> [type]",
@@ -105,8 +106,14 @@ Requires an explicit authorized --scope. Use --resolvers to pick the server.`,
 				port = 53
 			}
 			_ = qtName
-			if dohEndpoint != "" && dotAddr != "" {
-				return fmt.Errorf("query: --doh and --dot are mutually exclusive")
+			selected := 0
+			for _, v := range []string{dohEndpoint, dotAddr, doqAddr} {
+				if v != "" {
+					selected++
+				}
+			}
+			if selected > 1 {
+				return fmt.Errorf("query: --doh, --dot and --doq are mutually exclusive")
 			}
 			pool := resolver.New(resolver.Config{
 				Servers: splitList(resolvers),
@@ -125,6 +132,10 @@ Requires an explicit authorized --scope. Use --resolvers to pick the server.`,
 				tc := query.NewDoTClient(dotAddr, timeout)
 				transport = tc
 				serverLabel = tc.Addr
+			} else if doqAddr != "" {
+				qc := query.NewDoQClient(doqAddr, timeout)
+				transport = qc
+				serverLabel = qc.Addr
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), timeout+2*time.Second)
 			defer cancel()
@@ -214,6 +225,7 @@ Requires an explicit authorized --scope. Use --resolvers to pick the server.`,
 	fl.Var(durationValue{&timeout}, "timeout", "query timeout (default 5s)")
 	fl.StringVar(&dohEndpoint, "doh", "", "query over DNS-over-HTTPS endpoint (e.g. https://cloudflare-dns.com/dns-query)")
 	fl.StringVar(&dotAddr, "dot", "", "query over DNS-over-TLS server (host or host:853)")
+	fl.StringVar(&doqAddr, "doq", "", "query over DNS-over-QUIC server (host or host:853)")
 	return cmd
 }
 
@@ -374,6 +386,7 @@ func newResolveCommand() *cobra.Command {
 		allowPrivate     bool
 		timeout          time.Duration
 		tcp              bool
+		filterWildcard   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "resolve [host...]",
@@ -450,6 +463,11 @@ hosts are skipped and counted.`,
 			ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
 			defer cancel()
 			results := bulk.Resolve(ctx, pool, allowed, qtypes, concurrencyLimit)
+			removedWildcards := 0
+			if filterWildcard {
+				wc := bulk.DetectWildcards(ctx, pool, scopes, qtypes, concurrencyLimit)
+				removedWildcards, results = bulk.FilterWildcards(results, wc, scopes)
+			}
 			if jsonOut || jsonl {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				if jsonOut {
@@ -482,6 +500,12 @@ hosts are skipped and counted.`,
 						rows++
 					}
 				}
+				if r.CDN != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s\tCDN\t%s\n", r.Host, r.CDN)
+				}
+			}
+			if filterWildcard {
+				fmt.Fprintf(cmd.ErrOrStderr(), "resolve: %d wildcard record(s) filtered\n", removedWildcards)
 			}
 			if skipped > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "resolve: %d host(s) skipped (outside authorized scope)\n", skipped)
@@ -504,5 +528,6 @@ hosts are skipped and counted.`,
 	fl.BoolVar(&tcp, "tcp", false, "use TCP")
 	fl.BoolVar(&allowPrivate, "allow-private", false, "allow private/loopback targets")
 	fl.Var(durationValue{&timeout}, "timeout", "query timeout (default 5s)")
+	fl.BoolVar(&filterWildcard, "filter-wildcard", false, "detect wildcard DNS per scope zone and remove matching records")
 	return cmd
 }

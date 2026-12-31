@@ -39,3 +39,43 @@ func TestParseTypes(t *testing.T) {
 		t.Error("expected error for unknown type")
 	}
 }
+
+func TestResolveDetectsCDN(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"cdn.example.com|CNAME": {testutil.CNAME("cdn.example.com", "d111.cloudfront.net", 300)},
+	})}
+	rs := Resolve(context.Background(), mock, []string{"cdn.example.com"}, []uint16{dns.TypeCNAME}, 2)
+	if len(rs) != 1 || rs[0].CDN != "AWS CloudFront" {
+		t.Errorf("cdn result = %+v", rs)
+	}
+}
+
+func TestDetectAndFilterWildcards(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"wild.example.com|A": {testutil.A("wild.example.com", "203.0.113.7", 60)},
+		"real.example.com|A": {testutil.A("real.example.com", "203.0.113.8", 60)},
+	})}
+	// StaticHandler matches by exact name, so emulate wildcard with a custom handler.
+	wcMock := wildcardMock{base: mock}
+	wc := DetectWildcards(context.Background(), wcMock, []string{"example.com"}, []uint16{dns.TypeA}, 2)
+	if !wc["example.com"]["A"]["203.0.113.7"] {
+		t.Fatalf("wildcard not detected: %+v", wc)
+	}
+	rs := Resolve(context.Background(), mock, []string{"wild.example.com", "real.example.com"}, []uint16{dns.TypeA}, 2)
+	n, filtered := FilterWildcards(rs, wc, []string{"example.com"})
+	if n != 1 {
+		t.Errorf("removed = %d, want 1", n)
+	}
+	if len(filtered[0].Records["A"]) != 0 || len(filtered[1].Records["A"]) != 1 {
+		t.Errorf("filtered = %+v", filtered)
+	}
+}
+
+type wildcardMock struct{ base *testutil.MockQuerier }
+
+func (w wildcardMock) Query(ctx context.Context, name string, qtype uint16) ([]dns.RR, error) {
+	if len(name) > 0 && name[0:len("dnsgod-wc-")] == "dnsgod-wc-" {
+		return []dns.RR{testutil.A(name, "203.0.113.7", 60)}, nil
+	}
+	return w.base.Query(ctx, name, qtype)
+}

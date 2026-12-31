@@ -57,3 +57,14 @@ func TestDoTAddrNormalization(t *testing.T) {
 		t.Errorf("IP server name must be empty, got %q", c.ServerName)
 	}
 }
+
+func TestDoQAddrNormalization(t *testing.T) {
+	c := NewDoQClient("dns.example.com", time.Second)
+	if c.Addr != "dns.example.com:853" || c.ServerName != "dns.example.com" {
+		t.Errorf("client = %+v", c)
+	}
+	c = NewDoQClient("dns.example.com:8853", time.Second)
+	if c.Addr != "dns.example.com:8853" {
+		t.Errorf("addr = %q", c.Addr)
+	}
+}

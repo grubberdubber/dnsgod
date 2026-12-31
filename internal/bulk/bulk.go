@@ -12,13 +12,16 @@ import (
 
 	"github.com/grubberdubber/dnsgod/internal/concurrency"
 	"github.com/grubberdubber/dnsgod/internal/resolver"
+	"github.com/grubberdubber/dnsgod/pkg/fingerprint"
 )
 
 // Result holds the records found for one host.
 type Result struct {
-	Host    string              `json:"host"`
-	Records map[string][]string `json:"records,omitempty"`
-	Error   string              `json:"error,omitempty"`
+	Host     string              `json:"host"`
+	Records  map[string][]string `json:"records,omitempty"`
+	CDN      string              `json:"cdn,omitempty"`
+	Filtered []string            `json:"filtered,omitempty"`
+	Error    string              `json:"error,omitempty"`
 }
 
 // Resolve queries qtypes for every host concurrently and keeps deterministic
@@ -67,6 +70,12 @@ func Resolve(ctx context.Context, q resolver.Querier, hosts []string, qtypes []u
 		}
 		for k := range res.Records {
 			res.Records[k] = uniqueSorted(res.Records[k])
+		}
+		for _, target := range res.Records["CNAME"] {
+			if p, ok := fingerprint.MatchCNAME(target); ok && p.TakeoverRisk != "" {
+				res.CDN = p.Name
+				break
+			}
 		}
 		out[i] = res
 		return nil

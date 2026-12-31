@@ -41,6 +41,7 @@ make build           # bin/dnsgod
 ./bin/dnsgod query example.com DNSKEY -s example.com -j --tcp
 ./bin/dnsgod query example.com A -s example.com --doh https://cloudflare-dns.com/dns-query
 ./bin/dnsgod query example.com A -s example.com --dot dns.google:853
+./bin/dnsgod query example.com A -s example.com --doq dns.adguard-dns.com:853
 
 # dnstwist-style: variantes de typosquatting; --resolve solo dentro del scope
 ./bin/dnsgod typosquat example.com --include-subdomains
@@ -49,11 +50,22 @@ make build           # bin/dnsgod
 # dnsx-style: resolución masiva con scope obligatorio
 cat hosts.txt | ./bin/dnsgod resolve --list - -s example.com -t A,AAAA,CNAME
 ./bin/dnsgod resolve www.example.com api.example.com -s example.com --jsonl
+./bin/dnsgod resolve --list hosts.txt -s example.com --filter-wildcard
 ```
 
-- `query` imprime cabecera tipo dig, secciones ANSWER/AUTHORITY/ADDITIONAL, estado DNSSEC (`secure`/`insecure`/`bogus`, con comprobación DS/DNSKEY/RRSIG) y `--trace` muestra NS/DS en cada sufijo.
+- `query` soporta UDP/TCP, DoH (`--doh`), DoT (`--dot`) y DoQ (`--doq`); imprime cabecera tipo dig, secciones ANSWER/AUTHORITY/ADDITIONAL, estado DNSSEC (`secure`/`insecure`/`bogus`, con comprobación DS/DNSKEY/RRSIG) y `--trace` muestra NS/DS en cada sufijo.
 - `typosquat` genera variantes homoglyph, bitsquatting, omisión, repetición, reemplazo, transposición, inserción, guion y cambio de TLD; `--resolve` solo consulta variantes dentro de `--scope`.
-- `resolve` consulta varios hosts y tipos con concurrencia configurable (`-T`), salida texto/JSONL/JSON y omite hosts fuera de scope.
+- `resolve` consulta varios hosts y tipos con concurrencia configurable (`-T`), salida texto/JSONL/JSON, detecta CDN por CNAME (`cdn`), filtra respuestas wildcard con `--filter-wildcard` y omite hosts fuera de scope.
+
+## Validar resolvers públicos (dnsvalidator-style)
+
+```bash
+# Prueba consistencia contra 1.1.1.1 y secuestro de NXDOMAIN con .invalid
+./bin/dnsgod resolvers check --list resolvers.txt -s example.com
+./bin/dnsgod resolvers check 1.1.1.1 8.8.8.8 -s example.com --clean-only > clean.txt
+```
+
+- `resolvers check` marca cada resolver como `clean`, `nxdomain_hijack`, `mismatch` o `failed`; `--clean-only` imprime solo direcciones confiables y `--json` da el detalle.
 
 ## Uso rápido
 

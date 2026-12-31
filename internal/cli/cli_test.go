@@ -176,17 +176,25 @@ func TestStreamRequiresJSONLFormat(t *testing.T) {
 
 func TestDiagnosticsCommandsRegistered(t *testing.T) {
 	root := NewRootCommand()
-	for _, name := range []string{"query", "typosquat", "resolve"} {
+	for _, name := range []string{"query", "typosquat", "resolve", "resolvers"} {
 		c, _, err := root.Find([]string{name})
 		if err != nil || c == root || c.Name() != name {
 			t.Errorf("command %q not registered (err=%v)", name, err)
 		}
 	}
 	qcmd, _, _ := root.Find([]string{"query"})
-	for _, flag := range []string{"type", "scope", "resolvers", "dnssec", "trace", "short", "json", "tcp", "doh", "dot"} {
+	for _, flag := range []string{"type", "scope", "resolvers", "dnssec", "trace", "short", "json", "tcp", "doh", "dot", "doq"} {
 		if qcmd.Flags().Lookup(flag) == nil {
 			t.Errorf("query flag %q missing", flag)
 		}
+	}
+	rcmd, _, _ := root.Find([]string{"resolve"})
+	if rcmd.Flags().Lookup("filter-wildcard") == nil {
+		t.Error("resolve flag filter-wildcard missing")
+	}
+	rcmd2, _, _ := root.Find([]string{"resolvers", "check"})
+	if rcmd2.Name() != "check" || rcmd2.Flags().Lookup("clean-only") == nil || rcmd2.Flags().Lookup("reference") == nil {
+		t.Errorf("resolvers check subcommand or flags missing")
 	}
 	if got, _, err := parseQType("aaaa"); err != nil || got != 28 {
 		t.Errorf("parseQType(aaaa) = %d, %v", got, err)
