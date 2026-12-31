@@ -181,6 +181,14 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				fmt.Sprintf("SPF record %q uses ?all. Unauthorized senders produce a neutral result and no protection.", spf)).
 				WithEvidence(utilities.Evidence(domain, "TXT", spf)).
 				WithReference("RFC 7208").WithTag("email", "spf"))
+		case "":
+			if !strings.Contains(strings.ToLower(spf), "redirect=") {
+				findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityLow, domain,
+					"SPF record has no all mechanism",
+					fmt.Sprintf("SPF record %q has no all mechanism. Unauthorized senders get a neutral result by default; add -all (or ~all) to define the default policy.", spf)).
+					WithEvidence(utilities.Evidence(domain, "TXT", spf)).
+					WithReference("RFC 7208").WithTag("email", "spf"))
+			}
 		}
 		if spfLookups > 10 {
 			findings = append(findings, models.NewFinding(m.Name(), m.Category(), models.SeverityMedium, domain,

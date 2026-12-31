@@ -166,3 +166,8 @@ Solo se ejecutan con perfil `attack` y scope explícito. Escuchan/operan en loca
 
 - `assessment.dkim` (activo, assessment): descubre selectores DKIM comunes (o `--extra dkim_selectors=s1|s2` / `--wordlist`) y valida la clave pública. Detecta claves revocadas (`p=` vacío), claves RSA de menos de 1024 bits (medio) o menos de 2048 (bajo), claves Ed25519 mal formadas y claves RSA no parseables.
 - `assessment.dnssec_hygiene` (activo, assessment): revisa DNSKEY/DS. Detecta claves revocadas (flag REVOKE), protocolo distinto de 3, ausencia de SEP (KSK) o Zone Key, múltiples algoritmos (rollover) y DS con digest SHA-1 (bajo).
+
+## Mejoras de evaluación
+
+- `assessment.zone_transfer`: prueba AXFR contra los NS por IPv4 e IPv6; acepta `--extra port=N` para laboratorio y registra el puerto en los resultados.
+- `assessment.mail`: añade aviso bajo si el SPF no tiene mecanismo `all` (salvo `redirect=`), y acepta selectores DKIM separados por `|` para evitar el corte por comas del CLI.

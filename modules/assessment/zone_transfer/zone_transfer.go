@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,21 +69,40 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		ip   string
 	}
 	var servers []targetServer
-	for _, host := range hosts {
-		ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeA)
-		if qerr != nil {
-			continue
+	seen := map[string]bool{}
+	addServer := func(host, ip string) {
+		key := host + "|" + ip
+		if seen[key] {
+			return
 		}
-		for _, rr := range ans {
-			if a, ok := rr.(*dns.A); ok {
-				if err := deps.Guard.ValidateIP(a.A.String()); err != nil {
-					continue
+		if err := deps.Guard.ValidateIP(ip); err != nil {
+			return
+		}
+		seen[key] = true
+		servers = append(servers, targetServer{host: host, ip: ip})
+	}
+	for _, host := range hosts {
+		if ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeA); qerr == nil {
+			for _, rr := range ans {
+				if a, ok := rr.(*dns.A); ok {
+					addServer(host, a.A.String())
 				}
-				servers = append(servers, targetServer{host: host, ip: a.A.String()})
+			}
+		}
+		if ans, qerr := deps.Resolver.Query(ctx, host, dns.TypeAAAA); qerr == nil {
+			for _, rr := range ans {
+				if a, ok := rr.(*dns.AAAA); ok {
+					addServer(host, a.AAAA.String())
+				}
 			}
 		}
 	}
 
+	port := opts.ExtraValue("port", "53")
+	portNum, perr := strconv.Atoi(port)
+	if perr != nil || portNum < 1 || portNum > 65535 {
+		return models.Result{}, fmt.Errorf("assessment.zone_transfer: invalid port %q", port)
+	}
 	timeout := opts.TimeoutOrDefault()
 	findings := []models.Finding{}
 	results := []map[string]any{}
@@ -91,13 +111,13 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		if err := ctx.Err(); err != nil {
 			break
 		}
-		addr := net.JoinHostPort(srv.ip, "53")
+		addr := net.JoinHostPort(srv.ip, port)
 		tr := &dns.Transfer{DialTimeout: timeout, ReadTimeout: timeout}
 		msg := new(dns.Msg)
 		msg.SetAxfr(dns.Fqdn(domain))
 		ch, terr := tr.In(msg, addr)
 		if terr != nil {
-			results = append(results, map[string]any{"server": srv.host, "ip": srv.ip, "axfr": false, "error": terr.Error()})
+			results = append(results, map[string]any{"server": srv.host, "ip": srv.ip, "port": portNum, "axfr": false, "error": terr.Error()})
 			continue
 		}
 		var records []string
@@ -117,7 +137,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				break
 			}
 		}
-		entry := map[string]any{"server": srv.host, "ip": srv.ip, "axfr": len(records) > 0, "records": len(records)}
+		entry := map[string]any{"server": srv.host, "ip": srv.ip, "port": portNum, "axfr": len(records) > 0, "records": len(records)}
 		if transferErr != nil {
 			entry["error"] = transferErr.Error()
 		}
@@ -131,7 +151,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 				"Unrestricted zone transfer (AXFR)",
 				fmt.Sprintf("Nameserver %s (%s) allowed a full zone transfer of %s and returned %d record(s). This exposes the complete zone content.", srv.host, srv.ip, domain, len(records))).
 				WithStatus("verified").
-				WithEvidence(utilities.Evidence(srv.host+":53", "AXFR", strings.Join(sample, " | "))).
+				WithEvidence(utilities.Evidence(net.JoinHostPort(srv.host, port), "AXFR", strings.Join(sample, " | "))).
 				WithReference("CWE-200", "CWE-284").WithTag("zone-transfer", "exposure"))
 		}
 	}
@@ -140,6 +160,7 @@ func (m *Module) Run(ctx context.Context, target models.Target, opts models.Opti
 		"nameservers":      hosts,
 		"servers_tested":   len(servers),
 		"results":          results,
+		"port":             portNum,
 		"max_records_kept": maxTransferRecords,
 	}
 	return utilities.Result(m.Name(), target, started, findings, data), nil

@@ -181,3 +181,30 @@ func TestMailSPFMissingStaysMediumWhenSubdomainDMARCUnaffected(t *testing.T) {
 	}
 	t.Fatalf("SPF finding missing: %+v", res.Findings)
 }
+
+func TestMailSPFNoAllMechanism(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|MX":  {testutil.MX("example.com", "mail.example.com", 10, 300)},
+		"example.com|TXT": {testutil.TXT("example.com", 300, "v=spf1 include:_spf.example.com")},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !hasTitle(res, "SPF record has no all mechanism") {
+		t.Errorf("expected missing all finding, got %+v", res.Findings)
+	}
+}
+
+func TestMailSPFRedirectSkipsNoAll(t *testing.T) {
+	mock := &testutil.MockQuerier{Handler: testutil.StaticHandler(map[string][]dns.RR{
+		"example.com|TXT": {testutil.TXT("example.com", 300, "v=spf1 redirect=_spf.example.com")},
+	})}
+	res, err := New().Run(testCtx(t, mock), models.Target{Domain: "example.com"}, models.Options{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if hasTitle(res, "SPF record has no all mechanism") {
+		t.Errorf("redirect SPF must not trigger no-all finding, got %+v", res.Findings)
+	}
+}
